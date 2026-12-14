@@ -4,3 +4,15 @@ obj/
 .vs/
 TestResults/
 artifacts/
+*.nupkg
+*.snupkg
+.idea/
+.vscode/
+
+# A settings file or an MCP client's configuration can hold connection strings: keep local ones out of the repo.
+dbmcp*.json
+*.local.json
+.mcp.json
+.env
+CLAUDE.local.md
+.claude/settings.local.json

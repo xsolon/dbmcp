@@ -10,6 +10,9 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <!-- A package advisory (NuGet audit) is reported, but doesn't fail an unrelated PR. -->
     <WarningsNotAsErrors>NU1901;NU1902;NU1903;NU1904</WarningsNotAsErrors>
+    <!-- On GitHub Actions, source paths in the dll and pdb become /_/…, so a package carries no runner's folders. A
+         package packed on a desktop carries that machine's paths: publish only what CI packed. -->
+    <ContinuousIntegrationBuild Condition="'$(GITHUB_ACTIONS)' == 'true'">true</ContinuousIntegrationBuild>
   </PropertyGroup>
 
 </Project>

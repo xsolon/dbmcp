@@ -1,0 +1,77 @@
+name: Bug report
+description: dbmcp does the wrong thing. For a security problem, use the Security tab instead.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Before you post, remove passwords, connection strings, server and database names, and any data you can't share.
+        A way past the read-only check, or a password that reaches the agent or a log, is a vulnerability: report it
+        privately through the Security tab (SECURITY.md).
+  - type: input
+    id: version
+    attributes:
+      label: dbmcp version
+      description: "The first line dbmcp writes to stderr at startup begins `dbmcp <version>:`."
+      placeholder: "1.2.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: engine
+    attributes:
+      label: Engine
+      options:
+        - Postgres
+        - SQL Server
+        - Both
+        - Neither (settings, startup or the protocol)
+    validations:
+      required: true
+  - type: input
+    id: server-version
+    attributes:
+      label: Database server version
+      placeholder: "PostgreSQL 18, SQL Server 2022"
+  - type: input
+    id: client
+    attributes:
+      label: MCP client and its version
+      placeholder: "Claude Code, Claude Desktop, …"
+  - type: dropdown
+    id: os
+    attributes:
+      label: The OS dbmcp runs on
+      options:
+        - Windows
+        - macOS
+        - Linux
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: The tool, its arguments, and what it returned.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: settings
+    attributes:
+      label: The settings file, redacted
+      render: json
+  - type: textarea
+    id: stderr
+    attributes:
+      label: What dbmcp wrote to stderr
+      render: text
+  - type: checkboxes
+    id: redacted
+    attributes:
+      label: Before you post
+      options:
+        - label: I removed passwords, connection strings, server names and data I can't share.
+          required: true

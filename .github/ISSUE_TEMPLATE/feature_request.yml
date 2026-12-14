@@ -1,0 +1,26 @@
+name: Feature request
+description: A change to what dbmcp does. For anything larger than a fix, agree on it here before you write it.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What you're trying to do, and where dbmcp gets in the way.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: The change you propose
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives you considered
+  - type: markdown
+    attributes:
+      value: |
+        The read-only check only gets stricter, unless an integration test proves a looser rule safe on the engine it
+        touches (CONTRIBUTING.md).
