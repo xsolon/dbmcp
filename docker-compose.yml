@@ -4,7 +4,7 @@ name: dbmcp
 # the default 5432 and 1433. The password is a test default, not a secret; set DBMCP_TEST_PASSWORD to use another.
 services:
   postgres:
-    image: postgres:18
+    image: postgres:19
     environment:
       POSTGRES_PASSWORD: ${DBMCP_TEST_PASSWORD:-Dbmcp-test-only-1}   # gitleaks:allow
       DBMCP_TEST_PASSWORD: ${DBMCP_TEST_PASSWORD:-Dbmcp-test-only-1} # gitleaks:allow
