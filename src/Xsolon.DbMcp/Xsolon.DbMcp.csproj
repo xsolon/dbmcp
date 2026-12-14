@@ -13,7 +13,7 @@
     <OutputType>Exe</OutputType>
     <AssemblyName>Xsolon.DbMcp</AssemblyName>
     <RootNamespace>Xsolon.DbMcp</RootNamespace>
-    <Version>1.2.0</Version>
+    <Version>1.3.0</Version>
     <Product>dbmcp</Product>
   </PropertyGroup>
 
@@ -43,13 +43,16 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="ModelContextProtocol" Version="2.4.0" />
-    <PackageReference Include="Microsoft.Extensions.Hosting" Version="10.0.15" />
-    <!-- 10.x and not below: from 10.0, `Root Certificate` is the only root trusted, where earlier versions added it to
-         the machine's store. -->
-    <PackageReference Include="Npgsql" Version="10.0.3" />
+    <PackageReference Include="ModelContextProtocol" Version="2.4.1" />
+    <PackageReference Include="Microsoft.Extensions.Hosting" Version="11.0.1" />
+    <!-- Not below 10.0. From 10.0, `Root Certificate` is the only root trusted, where earlier versions added it to the
+         machine's store. -->
+    <PackageReference Include="Npgsql" Version="11.0.0" />
     <!-- The SQL Server engine. Integrated Security uses SSPI on Windows and Kerberos elsewhere. -->
-    <PackageReference Include="Microsoft.Data.SqlClient" Version="7.1.2" />
+    <PackageReference Include="Microsoft.Data.SqlClient" Version="8.0.0" />
+    <!-- SqlClient 8.0.0 asks for 10.0.15, which has a high severity advisory (GHSA-jhxf-6qff-p2jg). Remove this line
+         when a SqlClient release asks for 10.0.16 or later. -->
+    <PackageReference Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
   </ItemGroup>
 
 </Project>

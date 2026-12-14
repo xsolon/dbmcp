@@ -32,6 +32,21 @@ public class RegistryTests
         Assert.DoesNotContain("s3cret", connection.Problem);
     }
 
+    /// <summary>Npgsql 11 removed multiplexing and refuses its keyword with either value. No string can turn it on, so
+    /// the engine has nothing to force off.</summary>
+    [Theory]
+    [InlineData("Multiplexing=true")]
+    [InlineData("Multiplexing=false")]
+    public void A_postgres_string_that_names_multiplexing_makes_it_unavailable(string keyword)
+    {
+        ConnectionRegistry registry = Registry($$"""{ "Connections": { "pg": { "Engine": "postgres", "ConnectionString": "Host=h;Username=u;{{keyword}}" } } }""");
+
+        RegisteredConnection connection = registry.Connections.Single();
+        Assert.False(connection.IsAvailable);
+        Assert.StartsWith("its connection string doesn't parse", connection.Problem);
+        Assert.Contains("multiplexing", connection.Problem);
+    }
+
     [Fact]
     public void An_unknown_connection_names_the_known_ones()
     {

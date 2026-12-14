@@ -3,9 +3,28 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.2.0] - 2026-12-14
+## [1.3.0] - 2026-12-14
 
 The first public release.
+
+### Changed
+
+- The server runs on Npgsql 11, Microsoft.Data.SqlClient 8, Microsoft.Extensions.Hosting 11 and ModelContextProtocol
+  2.4.1. Npgsql 11 needs the 11.x Microsoft.Extensions packages, so Hosting moved to 11 with it.
+- Npgsql 11 removed multiplexing. A Postgres connection string that names `Multiplexing` or
+  `Write Coalescing Buffer Threshold Bytes` no longer parses, whatever the value, and its connection shows as
+  unavailable with the reason. Remove the keyword. The server no longer sets `Multiplexing=false` itself, because no
+  string can turn multiplexing on.
+- SqlClient 8.0.0 asks for Microsoft.Bcl.Cryptography 10.0.15, which has a high severity advisory
+  (GHSA-jhxf-6qff-p2jg). The server references the patched 10.0.16 itself.
+
+### Tests
+
+- The tests run on xunit.runner.visualstudio 4.0.2 and Microsoft.NET.Test.Sdk 18.13.0, still with xunit 2.9.3. The
+  runner discovers the same tests that 3.1.5 did.
+- A new test pins that a Postgres string that names `Multiplexing` makes its connection unavailable.
+
+## [1.2.0] - 2026-12-14
 
 ### Changed
 

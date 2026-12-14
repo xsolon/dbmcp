@@ -64,7 +64,6 @@ internal sealed class PostgresEngine : IDbEngine
 
         // The server's policy wins over whatever the string says.
         builder.Pooling = false;
-        builder.Multiplexing = false;
         builder.Timeout = limits.ConnectTimeoutSeconds;
         builder.CommandTimeout = limits.CommandTimeoutSeconds;
         builder.IncludeErrorDetail = true;

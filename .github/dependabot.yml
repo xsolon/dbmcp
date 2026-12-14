@@ -15,16 +15,6 @@ updates:
         patterns: ["*"]
         exclude-patterns: ["Microsoft.NET.Test.Sdk", "xunit*"]
         update-types: ["minor", "patch"]
-    ignore:
-      # Until #6: these majors need code changes of their own. Remove this block with #6.
-      - dependency-name: "Npgsql"
-        update-types: ["version-update:semver-major"]
-      - dependency-name: "Microsoft.Data.SqlClient"
-        update-types: ["version-update:semver-major"]
-      - dependency-name: "Microsoft.Extensions.*"
-        update-types: ["version-update:semver-major"]
-      - dependency-name: "xunit.runner.visualstudio"
-        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: github-actions
     directory: /
