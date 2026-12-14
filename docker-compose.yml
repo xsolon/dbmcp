@@ -19,7 +19,7 @@ services:
       retries: 60
 
   mssql:
-    image: mcr.microsoft.com/mssql/server:2022-latest
+    image: mcr.microsoft.com/mssql/server:2025-latest
     environment:
       ACCEPT_EULA: "Y"
       MSSQL_SA_PASSWORD: ${DBMCP_TEST_PASSWORD:-Dbmcp-test-only-1}   # gitleaks:allow
