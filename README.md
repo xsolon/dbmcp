@@ -1,35 +1,165 @@
 # dbmcp
 
-dbmcp is an MCP server that gives an agent 7 tools over named Postgres and SQL Server connections. It runs over
-stdio. It opens a database connection for each tool call and closes it at the end, so an idle session holds none. The
-settings file names the connections and can mark any of them read-only. The default limits keep a call within Claude
-Code's 120-second foreground window and a reply under the 50,000 characters at which Claude Code writes it to a file.
+[![ci](https://github.com/xsolon/dbmcp/actions/workflows/ci.yml/badge.svg)](https://github.com/xsolon/dbmcp/actions/workflows/ci.yml)
+[![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-The package and assembly are `Xsolon.DbMcp`, and the command is `dbmcp`.
+dbmcp is an MCP server that lets Claude Code, or any MCP client, query and inspect your Postgres and SQL Server
+databases through connections you name in one settings file.
 
-## Requirements
+- It has 7 tools. They list the connections, databases, schemas and objects, describe a table, view or routine, run a
+  query, and explain a plan.
+- A connection can be read-only. On a read-only connection the server runs only reads, in a transaction it rolls back.
+- It opens a connection for each call and closes it at the end. Nothing stays open between calls, and nothing carries
+  over from one call to the next.
+- Its default limits fit Claude Code. A call ends within Claude Code's 120-second foreground window, and a reply stays
+  under the 50,000 characters at which Claude Code writes a reply to a file.
+- The settings file needs no password. A connection string can come from an environment variable, which a launcher
+  sets from your operating system's secret store.
 
-- The .NET 10 runtime, to run it.
-- The .NET 10 SDK, to build it or to run it with `dnx`.
+It runs over stdio on Windows, macOS and Linux. The package and assembly are `Xsolon.DbMcp`, and the command is
+`dbmcp`.
 
-## Install
+## Quick start
 
-From source:
+You need the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0). `dotnet --version` shows the version
+you have.
+
+### 1. Install the dbmcp command
+
+dbmcp isn't on NuGet yet, so build it from source:
 
 ```sh
 git clone https://github.com/xsolon/dbmcp
 cd dbmcp
-dotnet build src/Xsolon.DbMcp -c Release
-dotnet src/Xsolon.DbMcp/bin/Release/net10.0/Xsolon.DbMcp.dll serve --settings <file>
+dotnet pack src/Xsolon.DbMcp -c Release
+dotnet tool install -g Xsolon.DbMcp --add-source ./artifacts
 ```
 
-From NuGet, after the first release there:
+`dbmcp` with no arguments prints its usage. The install puts the command in `~/.dotnet/tools`. If your shell can't
+find it, open a new terminal or add that folder to your PATH.
+
+After the first release on NuGet, `dotnet tool install -g Xsolon.DbMcp` installs the command, and
+`dnx Xsolon.DbMcp serve --settings <file>` runs it without installing it. On native Windows `dnx` is a `.cmd` file, so
+Claude Code has to start it through `cmd /c`, as in `cmd /c dnx Xsolon.DbMcp serve --settings <file>`.
+
+### 2. Write a settings file
+
+Make a folder of your own outside any repo, `~/.dbmcp`, and save this in it as `settings.jsonc`:
+
+```jsonc
+{
+  "Connections": {
+    "app-dev": {
+      "Engine": "postgres", // or "sqlserver"
+      "Description": "the app's dev database"
+    }
+  }
+}
+```
+
+The connection has no `ConnectionString`, so dbmcp reads it from the environment variable
+`DBMCP_Connections__app-dev__ConnectionString`, and the file holds no password.
+[examples/settings.jsonc](examples/settings.jsonc) shows every setting, with a read-only production connection and two
+SQL Server ones.
+
+### 3. Register it with Claude Code
+
+This command gives Claude Code the connection string. It works in bash, zsh and PowerShell:
 
 ```sh
-dnx Xsolon.DbMcp serve --settings <file>             # run it without installing it
-dotnet tool install -g Xsolon.DbMcp                   # or install the dbmcp command
-dbmcp serve --settings <file>
+claude mcp add db -s user -e "DBMCP_Connections__app-dev__ConnectionString=Host=localhost;Database=app_dev;Username=app_dev;Password=…" -- dbmcp serve --settings "$HOME/.dbmcp/settings.jsonc"
 ```
+
+`-e` stores the string, password included, in Claude Code's own configuration file. A launcher keeps it out of every
+file, as [Keep passwords out of files](#keep-passwords-out-of-files) describes.
+
+### 4. Check it
+
+`claude mcp list` shows whether `db` connects. In Claude Code, ask *"Which databases can you reach?"* The agent calls
+`list_connections`, which shows each connection's server, login and database, and why a connection is unavailable.
+
+## Sample settings
+
+[examples/settings.jsonc](examples/settings.jsonc) is a commented settings file to copy from. The unit tests load it,
+so it stays valid. It holds four connections and lists every limit with its default.
+
+| Connection | What it shows |
+|---|---|
+| `app-dev` | Postgres for development. Its string comes from the environment. |
+| `app-prod` | Postgres production, read-only. Its string comes from the environment. |
+| `sql-dev` | SQL Server, signed in as the user who runs dbmcp with Integrated Security. Its string holds no password, so it's in the file. |
+| `sql-reports` | SQL Server with no default database, read-only. A SQL login's string comes from the environment. |
+
+## Keep passwords out of files
+
+A connection without a `ConnectionString` takes it from `DBMCP_Connections__<name>__ConnectionString`. A launcher
+reads the strings from your operating system's secret store, sets those variables and starts dbmcp. Then neither the
+settings file nor your MCP client's configuration holds a password. dbmcp comes with two launchers:
+
+| Launcher | Where it reads the strings | How to save a string once |
+|---|---|---|
+| [dbmcp.ps1](examples/launchers/dbmcp.ps1) for Windows | A file that Windows encrypted with DPAPI for your account on this machine | `Read-Host -AsSecureString 'app-prod connection string' \| Export-Clixml "$HOME\.dbmcp\app-prod.secret.xml"` |
+| [dbmcp.sh](examples/launchers/dbmcp.sh) for macOS | The keychain | `security add-generic-password -s dbmcp -a app-prod -w` |
+| [dbmcp.sh](examples/launchers/dbmcp.sh) for Linux | GNOME Keyring or KWallet, through libsecret | `secret-tool store --label='dbmcp app-prod' service dbmcp connection app-prod` |
+
+Each command asks for the string, so it stays out of your shell's history. Then:
+
+1. Copy the launcher to `~/.dbmcp`, and name your connections in its list, `$Connections` or `CONNECTIONS`.
+2. Leave `ConnectionString` out of those connections in `settings.jsonc`.
+3. Register the launcher in place of `dbmcp`. On Windows:
+
+   ```powershell
+   claude mcp add db -s user -- pwsh -NoProfile -ExecutionPolicy Bypass -File "$HOME\.dbmcp\dbmcp.ps1"
+   ```
+
+   On macOS and Linux:
+
+   ```sh
+   chmod +x ~/.dbmcp/dbmcp.sh
+   claude mcp add db -s user -- ~/.dbmcp/dbmcp.sh
+   ```
+
+If a string isn't saved, its connection shows as unavailable, with the reason, and the other connections still work.
+The comments at the top of each launcher say how to change its folder and the `dbmcp` it starts.
+
+## Other MCP clients
+
+Any MCP client that starts a stdio server can run dbmcp. The command is `dbmcp` or a launcher, and the arguments are
+`serve --settings <file>`. For Claude Desktop, add this to `claude_desktop_config.json`:
+
+```json
+{
+  "mcpServers": {
+    "db": {
+      "command": "dbmcp",
+      "args": ["serve", "--settings", "/path/to/settings.jsonc"],
+      "env": { "DBMCP_Connections__app-dev__ConnectionString": "Host=…;Username=…;Password=…" }
+    }
+  }
+}
+```
+
+- A desktop app doesn't read your shell's PATH. If it can't start `dbmcp`, give the full path, `~/.dotnet/tools/dbmcp`,
+  or `%USERPROFILE%\.dotnet\tools\dbmcp.exe` on Windows.
+- The `env` block stores the string in the client's configuration file, as `-e` does. A launcher keeps it out.
+
+## Troubleshooting
+
+At startup the server writes one line to stderr, with its version, the connections it serves, and why any connection
+is unavailable. In Claude Code, `/mcp` shows the server's status. Claude Desktop writes the server's stderr to
+`mcp-server-db.log` in its logs folder.
+
+| What you see | Why | What to do |
+|---|---|---|
+| The client can't start the server, or says `dbmcp` isn't found | The client doesn't search your shell's PATH. | Give the full path, `~/.dotnet/tools/dbmcp`, or `%USERPROFILE%\.dotnet\tools\dbmcp.exe` on Windows. |
+| `You must install or update .NET to run this application` | The client can't find the .NET 10 runtime. | Install .NET 10. If you installed it in a folder of your own, set `DOTNET_ROOT` to that folder in the server's `env`. |
+| A connection is `unavailable: no connection string …` | No environment variable matches the connection's name. | Name the variable `DBMCP_Connections__<name>__ConnectionString`, with two underscores on each side and the connection's name exactly as the settings file spells it. |
+| `export: … not a valid identifier` | The shell refuses a variable name with a hyphen in it. | Set the variable with `env "DBMCP_Connections__app-dev__ConnectionString=…" dbmcp serve …`, in the client's `env` block, or with a launcher. |
+| `Unexpected token '-dev'` in PowerShell | `$env:` ends the variable's name at the hyphen. | Put the name in braces, as in `${env:DBMCP_Connections__app-dev__ConnectionString} = '…'`. |
+| A connection is `unavailable: unknown setting '…'` | You misspelled a setting's name. | A connection takes `Engine`, `ConnectionString`, `ReadOnly` and `Description`. |
+| A Postgres call fails because the role's connection limit is reached | Other sessions or clients hold the role's connections, up to its `CONNECTION LIMIT`. | The error says how to free a connection. [Connections and the rules](#connections-and-the-rules) has more. |
+| A long statement times out | A statement gets `CommandTimeoutSeconds`, 90 by default. | Ask the agent to pass `timeoutSeconds`, up to `CommandTimeoutCeilingSeconds`, 600 by default. |
+| A reply says it was cut, or values end with `…` | The reply reached an output limit. | Ask for fewer rows or columns, or have the agent pass `maxRows` and `maxCellLength`. [Limits](#limits) lists the limits. |
 
 ## Running it
 
@@ -45,60 +175,10 @@ dbmcp serve --settings <file>
   a warning.
 - It never connects at startup.
 
-## Register it
-
-Claude Code:
-
-```sh
-claude mcp add db -s user -e "DBMCP_Connections__app-dev__ConnectionString=Host=…;Username=…;Password=…" -- dbmcp serve --settings /path/to/dbmcp.json
-```
-
-Claude Desktop, in `claude_desktop_config.json`:
-
-```json
-{
-  "mcpServers": {
-    "db": {
-      "command": "dbmcp",
-      "args": ["serve", "--settings", "/path/to/dbmcp.json"],
-      "env": { "DBMCP_Connections__app-dev__ConnectionString": "Host=…;Username=…;Password=…" }
-    }
-  }
-}
-```
-
-If the client can't find `dbmcp`, give its full path. `dotnet tool install -g` puts it in `~/.dotnet/tools`.
-
-Both `-e` and the `env` block store the connection string, password included, in plain text in that client's
-configuration file. To keep it out of files, start the server from a small launcher of your own. The launcher reads
-the string from the operating system's secret store, such as Windows Credential Manager, the macOS keychain or
-libsecret, sets `DBMCP_Connections__<name>__ConnectionString`, and then starts `dbmcp`.
-
 ## The settings file
 
 The settings file holds the connections, their policy and the limits. It needs no secrets.
-
-```json
-{
-  "Connections": {
-    "app-dev": {
-      "Engine": "postgres",
-      "Description": "the app's dev and test databases"
-    },
-    "app-prod": {
-      "Engine": "postgres",
-      "ReadOnly": true,
-      "Description": "PRODUCTION, as a read-only role"
-    },
-    "sql-dev": {
-      "Engine": "sqlserver",
-      "ConnectionString": "Server=sql1.corp.example;Integrated Security=true;TrustServerCertificate=true",
-      "Description": "SQL Server dev databases, as you"
-    }
-  },
-  "Limits": { "MaxRows": 200 }
-}
-```
+[examples/settings.jsonc](examples/settings.jsonc) is a commented one, with every setting.
 
 | Setting | What it is |
 |---|---|

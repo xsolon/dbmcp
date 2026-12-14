@@ -16,4 +16,9 @@
     <ProjectReference Include="..\..\src\Xsolon.DbMcp\Xsolon.DbMcp.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- The sample settings files, for ExamplesTests. -->
+    <None Include="..\..\examples\*.jsonc" LinkBase="examples" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
 </Project>

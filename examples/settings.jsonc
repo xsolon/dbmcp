@@ -1,0 +1,63 @@
+// A dbmcp settings file: the connections dbmcp serves, their policy, and the output limits.
+//
+// dbmcp accepts comments and trailing commas in it. Copy this file to a folder of your own outside any repo, such as
+// ~/.dbmcp/settings.jsonc, keep the connections you need, and start dbmcp with `dbmcp serve --settings <file>`.
+//
+// A connection without "ConnectionString" takes its string from the environment variable
+// DBMCP_Connections__<name>__ConnectionString, so this file never has to hold a password. The launchers in
+// examples/launchers set those variables from your operating system's secret store.
+{
+  "Connections": {
+    // A connection's name is a lowercase letter, then up to 39 lowercase letters, digits or hyphens. The agent uses it.
+
+    // Postgres, for development. The string, password included, comes from
+    // DBMCP_Connections__app-dev__ConnectionString, for example:
+    // Host=localhost;Database=app_dev;Username=app_dev;Password=…
+    "app-dev": {
+      "Engine": "postgres",
+      "Description": "the app's dev and test databases",
+    },
+
+    // Production, read-only. dbmcp runs only reads here, in a transaction it rolls back. The login is the real
+    // boundary, so give this connection a role that can only read. Its string comes from
+    // DBMCP_Connections__app-prod__ConnectionString, for example:
+    // Host=db.example.com;Database=app;Username=app_readonly;Password=…;SSL Mode=VerifyFull
+    "app-prod": {
+      "Engine": "postgres",
+      "ReadOnly": true,
+      "Description": "PRODUCTION, as a read-only role",
+    },
+
+    // SQL Server, signed in as the user who runs dbmcp, with the Windows login on Windows and a Kerberos ticket
+    // elsewhere. The string holds no password, so this file can hold it. If this machine doesn't trust the server's
+    // certificate, as with a dev server's self-signed one, add TrustServerCertificate=true. Never add it on production.
+    "sql-dev": {
+      "Engine": "sqlserver",
+      "ConnectionString": "Server=sql-dev.example.com;Database=Orders;Integrated Security=true;Encrypt=true",
+      "Description": "SQL Server dev, as you",
+    },
+
+    // SQL Server with no Database in its string. The connection reaches every database its login may open, and every
+    // tool but list_databases needs a database argument. A SQL login's string, password included, comes from
+    // DBMCP_Connections__sql-reports__ConnectionString, for example:
+    // Server=reports.example.com;User ID=agent_reader;Password=…;Encrypt=true
+    "sql-reports": {
+      "Engine": "sqlserver",
+      "ReadOnly": true,
+      "Description": "the reporting server, read-only, every database",
+    },
+  },
+
+  // Optional. These are the defaults. They keep a call inside Claude Code's 120-second foreground window, and a reply
+  // under the 50,000 characters at which Claude Code writes a reply to a file. Uncomment a line to change a limit.
+  "Limits": {
+    // "CommandTimeoutSeconds": 90,         // a statement's default timeout
+    // "CommandTimeoutCeilingSeconds": 600, // the most a call's timeoutSeconds may ask for
+    // "ToolCallTimeoutSeconds": 110,       // the whole call: waiting its turn, connecting and the statement
+    // "ConnectTimeoutSeconds": 15,         // opening a connection
+    // "MaxRows": 200,                      // rows shown per result set
+    // "MaxRowsCeiling": 5000,              // the most a call's maxRows may ask for
+    // "MaxCellLength": 500,                // characters shown per value
+    // "MaxOutputChars": 40000,             // the whole reply
+  },
+}

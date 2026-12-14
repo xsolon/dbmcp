@@ -70,6 +70,8 @@ at the end.
 - `tests/Xsolon.DbMcp.Tests/`: unit tests, with a fake engine (`TestDoubles.cs`).
 - `tests/Xsolon.DbMcp.IntegrationTests/`: Postgres and SQL Server tests, and stdio smoke tests.
 - `docker-compose.yml`, `tests/compose/`: the test databases.
+- `examples/`: the commented settings file the README points to, which `ExamplesTests` loads, and the launchers that
+  set connection strings from the OS secret store. A launcher must write nothing to stdout.
 - Catalog SQL for SQL Server uses `FOR XML PATH`, not `STRING_AGG`, so it runs on servers older than 2017. It joins
   catalog strings with `COLLATE DATABASE_DEFAULT`, because the `*_desc` columns' own collation fails a join with
   Msg 451.
