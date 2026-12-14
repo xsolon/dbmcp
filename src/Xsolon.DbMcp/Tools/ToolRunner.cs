@@ -1,0 +1,395 @@
+using System;
+using System.Collections.Generic;
+using System.Data.Common;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+using ModelContextProtocol;
+using Xsolon.DbMcp.Configuration;
+using Xsolon.DbMcp.Connections;
+using Xsolon.DbMcp.Output;
+using Xsolon.DbMcp.Sql;
+
+namespace Xsolon.DbMcp.Tools;
+
+/// <summary>
+/// What each tool does, apart from the MCP plumbing in <see cref="DatabaseTools"/>. Every call runs the same way:
+/// the read check where it applies (before anything is opened), then a turn at the gate, the database check, one new
+/// connection for the work, and a close. Errors come back as <see cref="McpException"/>s whose message says what
+/// happened and what to do.
+/// </summary>
+internal sealed class ToolRunner
+{
+    internal static readonly IReadOnlyList<string> Kinds = ["table", "view", "procedure", "function", "sequence"];
+
+    private readonly ConnectionRegistry _registry;
+    private readonly ConnectionGate _gate;
+    private readonly ResultFormatter _formatter;
+    private readonly ILogger _logger;
+
+    public ToolRunner(ConnectionRegistry registry, ConnectionGate gate, ResultFormatter formatter, ILogger<ToolRunner> logger)
+    {
+        _registry = registry;
+        _gate = gate;
+        _formatter = formatter;
+        _logger = logger;
+    }
+
+    internal ToolRunner(ConnectionRegistry registry, ConnectionGate gate)
+        : this(registry, gate, new ResultFormatter(registry.Limits), NullLogger<ToolRunner>.Instance)
+    {
+    }
+
+    private LimitSettings Limits => _registry.Limits;
+
+    public string ListConnections()
+    {
+        if (_registry.Connections.Count == 0)
+        {
+            return "No connections are configured.";
+        }
+
+        OutputBuilder output = _formatter.NewOutput();
+        List<string[]> rows = _registry.Connections.Select(c => new[]
+        {
+            c.Name,
+            c.EngineName,
+            c.Target?.Server ?? "",
+            c.Target is null ? "" : c.Target.Login ?? "(default)",
+            c.Target is null ? "" : c.DefaultDatabase ?? "(none: pass database)",
+            c.ReadOnly ? "yes" : "no",
+            c.Description,
+            c.IsAvailable ? "ok" : "unavailable: " + c.Problem,
+        }.Select(ResultFormatter.EscapeCell).ToArray()).ToList();
+        ResultFormatter.WriteTable(output, ["connection", "engine", "server", "login", "default database", "read-only", "description", "status"], rows, out _);
+        return output.ToString();
+    }
+
+    public async Task<string> ListDatabasesAsync(string connection, CancellationToken cancellationToken)
+    {
+        RegisteredConnection cx = _registry.Get(connection);
+        return await RunAsync(cx, null, Limits.CommandTimeoutSeconds, async (call, token) =>
+        {
+            IReadOnlyList<string> databases = await call.ReadDatabaseListAsync(fallback: null, token).ConfigureAwait(false);
+            if (databases.Count == 0)
+            {
+                return $"Connection '{cx.Name}' reaches no database its login may connect to.";
+            }
+
+            string own = cx.DefaultDatabase is null ? "" : $" Its own database is {cx.DefaultDatabase}.";
+            return $"Connection '{cx.Name}' reaches {Count(databases.Count, "database", "databases")}.{own}\n" +
+                   string.Join("\n", databases.Select(d => "- " + d));
+        }, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<string> ExecuteQueryAsync(string connection, string query, string? database, int? maxRows, int? maxCellLength, int? timeoutSeconds, CancellationToken cancellationToken)
+    {
+        RegisteredConnection cx = _registry.Get(connection);
+        RequireText(query, "query");
+        RefuseOnEveryConnection(cx, query, forExplainAnalyze: false);
+        if (cx.ReadOnly)
+        {
+            // Refused before anything is opened, let alone sent.
+            Classification classification = StatementClassifier.Classify(query, cx.Engine!.Dialect);
+            if (!classification.IsRead)
+            {
+                throw new McpException(Refusal(cx, database, $"this query {classification.Reason}"));
+            }
+        }
+
+        ExecuteOptions options = Options(maxRows, maxCellLength, timeoutSeconds);
+        return await RunAsync(cx, database, options.TimeoutSeconds, async (call, token) =>
+        {
+            string? target = await call.ResolveDatabaseAsync(database, required: true, token).ConfigureAwait(false);
+            await using DbConnection open = await call.OpenAsync(target, token).ConfigureAwait(false);
+            return await call.Engine.ExecuteAsync(open, query, cx.ReadOnly, options, _formatter, token).ConfigureAwait(false);
+        }, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<string> ListSchemasAsync(string connection, string? database, CancellationToken cancellationToken)
+    {
+        RegisteredConnection cx = _registry.Get(connection);
+        return await RunListingAsync(cx, database, cx.Engine!.ListSchemas(), "schema", "schemas", cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<string> ListObjectsAsync(string connection, string? database, string? schema, string? kind, string? nameLike, CancellationToken cancellationToken)
+    {
+        RegisteredConnection cx = _registry.Get(connection);
+        string? normalizedKind = string.IsNullOrWhiteSpace(kind) ? null : kind.Trim().ToLowerInvariant();
+        if (normalizedKind is not null && !Kinds.Contains(normalizedKind))
+        {
+            throw new McpException($"kind '{kind}' is not one of: {string.Join(", ", Kinds)}");
+        }
+
+        SqlQuery query = cx.Engine!.ListObjects(Blank(schema), normalizedKind, Blank(nameLike), Limits.MaxRowsCeiling + 1);
+        return await RunListingAsync(cx, database, query, "object", "objects", cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<string> DescribeObjectAsync(string connection, string objectName, string? database, CancellationToken cancellationToken)
+    {
+        RegisteredConnection cx = _registry.Get(connection);
+        ObjectName name = ObjectName.Parse(objectName);
+        ExecuteOptions options = Options(Limits.MaxRowsCeiling, null, null);
+        return await RunAsync(cx, database, options.TimeoutSeconds, async (call, token) =>
+        {
+            string? target = await call.ResolveDatabaseAsync(database, required: true, token).ConfigureAwait(false);
+            await using DbConnection open = await call.OpenAsync(target, token).ConfigureAwait(false);
+            return await call.Engine.DescribeObjectAsync(open, name, options, _formatter, token).ConfigureAwait(false);
+        }, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<string> ExplainQueryAsync(string connection, string query, string? database, bool? analyze, CancellationToken cancellationToken)
+    {
+        RegisteredConnection cx = _registry.Get(connection);
+        RequireText(query, "query");
+        Classification classification = StatementClassifier.Classify(query, cx.Engine!.Dialect);
+        if (classification.IsEmpty)
+        {
+            throw new McpException("query holds no statement");
+        }
+
+        if (!classification.IsSingleStatement)
+        {
+            // Npgsql sends every ;-separated statement: EXPLAIN would plan the first and run the rest.
+            throw new McpException("explain_query takes one statement, and this text holds more than one. Nothing was sent.");
+        }
+
+        bool run = analyze == true;
+        RefuseOnEveryConnection(cx, query, forExplainAnalyze: run);
+        if (run && cx.ReadOnly && !classification.IsRead)
+        {
+            throw new McpException(Refusal(cx, database, $"with analyze the statement runs, and it {classification.Reason}"));
+        }
+
+        string statement = query[..classification.StatementEnd].TrimEnd();
+        ExecuteOptions options = Options(null, null, null);
+        return await RunAsync(cx, database, options.TimeoutSeconds, async (call, token) =>
+        {
+            string? target = await call.ResolveDatabaseAsync(database, required: true, token).ConfigureAwait(false);
+            await using DbConnection open = await call.OpenAsync(target, token).ConfigureAwait(false);
+            return await call.Engine.ExplainAsync(open, statement, run, cx.ReadOnly, options, _formatter, token).ConfigureAwait(false);
+        }, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<string> RunListingAsync(RegisteredConnection cx, string? database, SqlQuery query, string one, string many, CancellationToken cancellationToken)
+    {
+        ExecuteOptions options = Options(Limits.MaxRowsCeiling, null, null);
+        return await RunAsync(cx, database, options.TimeoutSeconds, async (call, token) =>
+        {
+            string? target = await call.ResolveDatabaseAsync(database, required: true, token).ConfigureAwait(false);
+            await using DbConnection open = await call.OpenAsync(target, token).ConfigureAwait(false);
+            await using DbCommand command = call.Engine.CreateCommand(open, query, options.TimeoutSeconds);
+            await using DbDataReader reader = await command.ExecuteReaderAsync(token).ConfigureAwait(false);
+            (string[] headers, List<string[]> rows) = await ResultFormatter.ReadAllAsync(reader, options.MaxRows + 1, options.MaxCellLength, token, nullAs: "").ConfigureAwait(false);
+            string where = target is null ? "" : $" in {target}";
+            if (rows.Count == 0)
+            {
+                return $"No {many}{where}.";
+            }
+
+            bool more = rows.Count > options.MaxRows;
+            if (more)
+            {
+                rows.RemoveAt(rows.Count - 1);
+            }
+
+            OutputBuilder output = _formatter.NewOutput();
+            output.TryAppendLine(more
+                ? $"First {Count(rows.Count, one, many)}{where}; narrow with schema, kind or nameLike."
+                : $"{Count(rows.Count, one, many)}{where}:");
+            ResultFormatter.WriteTable(output, headers, rows, out int written);
+            if (output.IsFull)
+            {
+                output.AppendNote($"Output stopped at {Limits.MaxOutputCharsText} characters after {written} of {rows.Count}; narrow with schema, kind or nameLike.");
+            }
+
+            return output.ToString();
+        }, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// A turn at the gate within the call's budget, with every failure said for an agent. The budget covers the wait
+    /// for the gate, connecting and the statement, and a timeout says which of them it was.
+    /// </summary>
+    private async Task<string> RunAsync(RegisteredConnection cx, string? database, int commandTimeoutSeconds, Func<Call, CancellationToken, Task<string>> body, CancellationToken requestToken)
+    {
+        IDbEngine engine = cx.Engine!;
+        int budgetSeconds = Limits.CallBudgetSeconds(commandTimeoutSeconds);
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(requestToken);
+        budget.CancelAfter(TimeSpan.FromSeconds(budgetSeconds));
+        var state = new CallState();
+        var call = new Call(this, cx, state);
+        string key = engine.GateKey(cx.Name, cx.ConnectionString!, Blank(database) ?? cx.DefaultDatabase);
+        try
+        {
+            return await _gate.RunAsync(key, state, token => body(call, token), budget.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (budget.IsCancellationRequested && !requestToken.IsCancellationRequested)
+        {
+            throw new McpException(TimeoutMessage(cx, state.Phase, budgetSeconds));
+        }
+        catch (McpException)
+        {
+            throw;
+        }
+        catch (ConnectFailedException ex)
+        {
+            throw new McpException(ex.Message);
+        }
+        catch (Exception ex) when (engine.IsCommandTimeout(ex))
+        {
+            throw new McpException(
+                $"the statement ran past its {commandTimeoutSeconds} s timeout and was cancelled; a transaction it held was rolled back. " +
+                $"Pass timeoutSeconds, up to {Limits.CommandTimeoutCeilingSeconds}, for a longer statement.");
+        }
+        catch (DbException ex)
+        {
+            throw new McpException(engine.DescribeFailure(ex));
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogError(ex, "dbmcp: unexpected failure on connection {Connection}", cx.Name);
+            throw new McpException($"dbmcp failed unexpectedly ({ex.GetType().Name}): {ex.Message}");
+        }
+    }
+
+    private string TimeoutMessage(RegisteredConnection cx, CallPhase phase, int seconds) => phase switch
+    {
+        CallPhase.Waiting =>
+            $"timed out after {seconds} s waiting for this session's other call on the same login ({cx.Display}) to finish. Nothing was sent.",
+        CallPhase.Connecting =>
+            $"timed out after {seconds} s connecting to {cx.Display}. Nothing was sent.",
+        _ =>
+            $"the call ran past its {seconds} s budget and was cancelled; a transaction it held was rolled back. " +
+            $"Pass timeoutSeconds, up to {Limits.CommandTimeoutCeilingSeconds}, for a longer statement.",
+    };
+
+    private ExecuteOptions Options(int? maxRows, int? maxCellLength, int? timeoutSeconds) => new(
+        Math.Clamp(maxRows ?? Limits.MaxRows, 1, Limits.MaxRowsCeiling),
+        Math.Clamp(maxCellLength ?? Limits.MaxCellLength, 1, Limits.MaxOutputChars),
+        Math.Clamp(timeoutSeconds ?? Limits.CommandTimeoutSeconds, 1, Limits.CommandTimeoutCeilingSeconds));
+
+    internal static string Refusal(RegisteredConnection cx, string? database, string why) =>
+        $"Refused, and nothing was sent: connection '{cx.Name}'{(string.IsNullOrWhiteSpace(database) ? "" : $" (database {database.Trim()})")} " +
+        $"is read-only by its settings, and {why}. {StatementClassifier.ReadRule(cx.Engine!.Dialect)} " +
+        "describe_object reads a definition, and explain_query without analyze shows a plan.";
+
+    /// <summary>What no connection runs, whatever its policy (T-SQL's SET PARSEONLY): refused before anything is
+    /// opened.</summary>
+    private static void RefuseOnEveryConnection(RegisteredConnection cx, string query, bool forExplainAnalyze)
+    {
+        string? refusal = StatementClassifier.Refusal(query, cx.Engine!.Dialect, forExplainAnalyze);
+        if (refusal is not null)
+        {
+            throw new McpException($"Refused on connection '{cx.Name}': {refusal}.");
+        }
+    }
+
+    private static void RequireText(string? value, string name)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            throw new McpException($"{name} is empty");
+        }
+    }
+
+    private static string? Blank(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+
+    private static string Count(int count, string one, string many) => count == 1 ? $"1 {one}" : $"{count} {many}";
+
+    /// <summary>One tool call's connection work, inside its turn at the gate.</summary>
+    private sealed class Call
+    {
+        private readonly ToolRunner _runner;
+        private readonly CallState _state;
+
+        public Call(ToolRunner runner, RegisteredConnection connection, CallState state)
+        {
+            _runner = runner;
+            Connection = connection;
+            _state = state;
+        }
+
+        public RegisteredConnection Connection { get; }
+
+        public IDbEngine Engine => Connection.Engine!;
+
+        private LimitSettings Limits => _runner.Limits;
+
+        public async Task<DbConnection> OpenAsync(string? database, CancellationToken cancellationToken)
+        {
+            string connectionString = Engine.BuildConnectionString(Connection.ConnectionString!, database, Connection.ReadOnly, Limits);
+            string target = database is null ? Connection.Display : $"{Connection.Display}, database {database}";
+            return await _runner._gate.OpenAsync(Engine, connectionString, target, _state, cancellationToken).ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// Reads the list of databases afresh and caches it. It is read through the connection's own database; when
+        /// that can't be opened (a restore, say) and the call names another, through that one instead.
+        /// </summary>
+        public async Task<IReadOnlyList<string>> ReadDatabaseListAsync(string? fallback, CancellationToken cancellationToken)
+        {
+            string? via = Engine.DatabaseForListing(Connection.ConnectionString!);
+            IReadOnlyList<string> list;
+            try
+            {
+                list = await ReadThroughAsync(via, cancellationToken).ConfigureAwait(false);
+            }
+            catch (ConnectFailedException) when (fallback is not null && !Engine.DatabaseNameComparer.Equals(fallback, via ?? ""))
+            {
+                list = await ReadThroughAsync(fallback, cancellationToken).ConfigureAwait(false);
+            }
+
+            Connection.Databases.Store(list);
+            return list;
+        }
+
+        /// <summary>
+        /// The database a call works in. The connection's own needs no check. Any other must be one the connection
+        /// reaches: the cached list first, then one refresh, then a refusal that names the list. So a typo never
+        /// opens a connection to a database that isn't there.
+        /// </summary>
+        public async Task<string?> ResolveDatabaseAsync(string? requested, bool required, CancellationToken cancellationToken)
+        {
+            string? own = Connection.DefaultDatabase;
+            string? wanted = Blank(requested);
+            if (wanted is null)
+            {
+                if (own is not null || !required)
+                {
+                    return own;
+                }
+
+                IReadOnlyList<string> all = await ReadDatabaseListAsync(null, cancellationToken).ConfigureAwait(false);
+                throw new McpException($"connection '{Connection.Name}' names no database of its own: pass database, one of: {Join(all)}.");
+            }
+
+            if (own is not null && Engine.DatabaseNameComparer.Equals(wanted, own))
+            {
+                return own;
+            }
+
+            if (Connection.Databases.TryGetFresh(out IReadOnlyList<string> cached) && Find(cached, wanted) is string hit)
+            {
+                return hit;
+            }
+
+            IReadOnlyList<string> fresh = await ReadDatabaseListAsync(wanted, cancellationToken).ConfigureAwait(false);
+            return Find(fresh, wanted)
+                ?? throw new McpException($"connection '{Connection.Name}' reaches no database named '{wanted}'. Its databases: {Join(fresh)}.");
+        }
+
+        private async Task<IReadOnlyList<string>> ReadThroughAsync(string? database, CancellationToken cancellationToken)
+        {
+            await using DbConnection open = await OpenAsync(database, cancellationToken).ConfigureAwait(false);
+            return await Engine.ListDatabasesAsync(open, Limits.CommandTimeoutSeconds, cancellationToken).ConfigureAwait(false);
+        }
+
+        private string? Find(IReadOnlyList<string> list, string name) =>
+            list.FirstOrDefault(d => Engine.DatabaseNameComparer.Equals(d, name));
+
+        private static string Join(IReadOnlyList<string> list) => list.Count == 0 ? "(none)" : string.Join(", ", list);
+    }
+}

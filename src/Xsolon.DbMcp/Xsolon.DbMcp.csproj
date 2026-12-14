@@ -1,0 +1,55 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    dbmcp: one stdio MCP server over named database connections. README.md has the settings file and the tools;
+    CLAUDE.md has the rules for changing it.
+
+    * Every change under src/ raises <Version> (SemVer) and adds a CHANGELOG.md entry.
+    * No InvariantGlobalization: Microsoft.Data.SqlClient refuses to open a connection under it.
+    * stdio: stdout carries JSON-RPC only. Every log line goes to stderr.
+    * Packed as a .NET tool: `dotnet pack` writes artifacts/Xsolon.DbMcp.<Version>.nupkg.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>Xsolon.DbMcp</AssemblyName>
+    <RootNamespace>Xsolon.DbMcp</RootNamespace>
+    <Version>1.2.0</Version>
+    <Product>dbmcp</Product>
+  </PropertyGroup>
+
+  <PropertyGroup Label="Package">
+    <IsPackable>true</IsPackable>
+    <PackAsTool>true</PackAsTool>
+    <ToolCommandName>dbmcp</ToolCommandName>
+    <PackageId>Xsolon.DbMcp</PackageId>
+    <Authors>xsolon</Authors>
+    <Description>An MCP server that gives an agent 7 tools over named Postgres and SQL Server connections: a connection per call, read-only connections, and output limits sized for Claude Code.</Description>
+    <PackageTags>mcp;model-context-protocol;postgres;postgresql;sqlserver;database;claude</PackageTags>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageProjectUrl>https://github.com/xsolon/dbmcp</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/xsolon/dbmcp</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageOutputPath>$(MSBuildThisFileDirectory)..\..\artifacts</PackageOutputPath>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="..\..\README.md" Pack="true" PackagePath="\" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Xsolon.DbMcp.Tests" />
+    <InternalsVisibleTo Include="Xsolon.DbMcp.IntegrationTests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="ModelContextProtocol" Version="2.4.0" />
+    <PackageReference Include="Microsoft.Extensions.Hosting" Version="10.0.15" />
+    <!-- 10.x and not below: from 10.0, `Root Certificate` is the only root trusted, where earlier versions added it to
+         the machine's store. -->
+    <PackageReference Include="Npgsql" Version="10.0.3" />
+    <!-- The SQL Server engine. Integrated Security uses SSPI on Windows and Kerberos elsewhere. -->
+    <PackageReference Include="Microsoft.Data.SqlClient" Version="7.1.2" />
+  </ItemGroup>
+
+</Project>

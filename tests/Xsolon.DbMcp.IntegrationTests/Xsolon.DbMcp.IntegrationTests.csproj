@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Integration tests. The Postgres tests skip themselves unless DBMCP_TEST_POSTGRES is set, the SQL Server tests
+       unless DBMCP_TEST_SQLSERVER is (README.md, "Testing"); the stdio smoke tests start the built server and need no
+       database.
+       Run:  dotnet test tests/Xsolon.DbMcp.IntegrationTests -->
+  <PropertyGroup>
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.12.0" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.5" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Xsolon.DbMcp\Xsolon.DbMcp.csproj" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,33 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+      - run: dotnet build src/Xsolon.DbMcp -c Release
+      - run: dotnet test tests/Xsolon.DbMcp.Tests -c Release
+      # Linux runners run Linux containers; on Windows the database tests skip and the stdio smoke tests run.
+      - if: runner.os == 'Linux'
+        run: docker compose up -d --wait
+      - run: dotnet test tests/Xsolon.DbMcp.IntegrationTests -c Release
+        env:
+          DBMCP_TEST_POSTGRES: ${{ runner.os == 'Linux' && 'Host=127.0.0.1;Port=55432;Database=dbmcp_test;Username=dbmcp_test;Password=Dbmcp-test-only-1' || '' }} # gitleaks:allow
+          DBMCP_TEST_SQLSERVER: ${{ runner.os == 'Linux' && 'Server=127.0.0.1,51433;User ID=sa;Password=Dbmcp-test-only-1;TrustServerCertificate=true' || '' }} # gitleaks:allow
+      - if: runner.os == 'Linux'
+        run: dotnet pack src/Xsolon.DbMcp -c Release

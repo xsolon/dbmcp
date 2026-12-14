@@ -1,0 +1,326 @@
+using System;
+using System.Linq;
+using System.Text.RegularExpressions;
+
+namespace Xsolon.DbMcp.Sql;
+
+/// <summary>What the read check found in a text.</summary>
+/// <param name="IsRead">The text is a read: on Postgres one statement the rules call a read, on SQL Server a batch
+/// the T-SQL rules call a read.</param>
+/// <param name="Reason">Why it is not a read ("starts with UPDATE"), or null when it is one.</param>
+/// <param name="IsEmpty">Nothing but white space and comments.</param>
+/// <param name="IsSingleStatement">Nothing but white space follows the first top-level <c>;</c>.</param>
+/// <param name="StatementEnd">Where the first statement ends in the original text (its <c>;</c>, or the end).</param>
+internal sealed record Classification(bool IsRead, string? Reason, bool IsEmpty, bool IsSingleStatement, int StatementEnd);
+
+/// <summary>
+/// The read check: is this text a read? It is a list of what counts as a read, not a list of write keywords, so
+/// whatever it doesn't recognise counts as "may write". <c>ReadOnly</c> connections and <c>explain_query</c> ask it.
+/// It reads the text, not what the server will do, and is no security boundary: the logins are.
+/// </summary>
+internal static partial class StatementClassifier
+{
+    private static readonly string[] PostgresReadStarts = ["SELECT", "WITH", "VALUES", "TABLE", "SHOW"];
+
+    /// <summary>The ways a Postgres statement that starts as a read can write or lock: a data-modifying WITH,
+    /// SELECT … INTO, and SELECT … FOR UPDATE / FOR NO KEY UPDATE (UPDATE covers both).</summary>
+    /// <remarks>Word boundaries are Postgres identifier characters (letters, digits, <c>_</c>, <c>$</c>), so
+    /// <c>update_date</c> is not UPDATE.</remarks>
+    [GeneratedRegex(@"(?<![\w$])(INSERT|UPDATE|DELETE|MERGE|INTO)(?![\w$])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex PostgresWriteWords();
+
+    /// <summary>SELECT … FOR SHARE / FOR KEY SHARE: row locks.</summary>
+    [GeneratedRegex(@"(?<![\w$])FOR\s+(KEY\s+)?SHARE(?![\w$])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex PostgresForShare();
+
+    /// <summary>The first keywords a T-SQL read batch may start with. A procedure called without EXEC (allowed as a
+    /// batch's first statement) starts with its own name, so it is not one.</summary>
+    private static readonly string[] TSqlReadStarts = ["SELECT", "WITH", "DECLARE", "SET", "IF", "USE", "PRINT", "BEGIN", "WHILE"];
+
+    /// <summary>The single words that can write, run code, end a transaction or reach another server. All reserved in
+    /// T-SQL, so an unbracketed identifier can't be one.</summary>
+    /// <remarks>Word boundaries are T-SQL identifier characters (letters, digits, <c>_</c>, <c>@</c>, <c>#</c>,
+    /// <c>$</c>), so <c>update_date</c> and <c>@delete</c> are not words here.</remarks>
+    [GeneratedRegex(
+        @"(?<![\w@#$])(INSERT|UPDATE|DELETE|MERGE|TRUNCATE|CREATE|ALTER|DROP|GRANT|REVOKE|DENY|EXEC|EXECUTE|BULK|DBCC|BACKUP|RESTORE|KILL|RECONFIGURE|SHUTDOWN|CHECKPOINT|SETUSER|INTO|OPENROWSET|OPENQUERY|OPENDATASOURCE|WRITETEXT|UPDATETEXT|COMMIT|ROLLBACK)(?![\w@#$])",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex TSqlWriteWords();
+
+    /// <summary>The phrases that start a transaction or switch a trigger: BEGIN TRAN (and its TRANSACTION and
+    /// DISTRIBUTED forms), SAVE TRAN, ENABLE and DISABLE TRIGGER.</summary>
+    [GeneratedRegex(
+        @"(?<![\w@#$])(BEGIN\s+(DISTRIBUTED\s+)?TRAN(SACTION)?|SAVE\s+TRAN(SACTION)?|(ENABLE|DISABLE)\s+TRIGGER)(?![\w@#$])",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex TSqlWritePhrases();
+
+    /// <summary>The words that end or start a transaction: what explain_query with analyze can't take.</summary>
+    [GeneratedRegex(
+        @"(?<![\w@#$])(COMMIT|ROLLBACK|BEGIN\s+(DISTRIBUTED\s+)?TRAN(SACTION)?|SAVE\s+TRAN(SACTION)?)(?![\w@#$])",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex TSqlTransactionControl();
+
+    /// <summary>SET PARSEONLY in any form: refused on every connection.</summary>
+    [GeneratedRegex(@"(?<![\w@#$])PARSEONLY(?![\w@#$])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex TSqlParseOnly();
+
+    public static Classification Classify(string text, SqlDialect dialect)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        string stripped = SqlText.Strip(text, dialect);
+        if (string.IsNullOrWhiteSpace(stripped))
+        {
+            return new Classification(false, "is empty", IsEmpty: true, IsSingleStatement: false, StatementEnd: 0);
+        }
+
+        int end = stripped.Length;
+        bool single = true;
+        int semicolon = stripped.IndexOf(';');
+        if (semicolon >= 0)
+        {
+            end = semicolon;
+            single = string.IsNullOrWhiteSpace(stripped[(semicolon + 1)..]);
+        }
+
+        if (dialect == SqlDialect.TSql)
+        {
+            // A T-SQL read is a batch: DECLARE, SET and SELECT together are one read. Statement boundaries still
+            // matter to explain_query, which takes one statement.
+            string? batchReason = TSqlReason(stripped);
+            return new Classification(batchReason is null, batchReason, false, single, end);
+        }
+
+        if (!single)
+        {
+            return new Classification(false, "holds more than one statement", false, false, end);
+        }
+
+        string? reason = PostgresReason(stripped[..end]);
+        return new Classification(reason is null, reason, false, true, end);
+    }
+
+    /// <summary>
+    /// What no connection runs, whatever its policy, or null. T-SQL: <c>SET PARSEONLY</c>, because inside one batch a
+    /// later <c>SET PARSEONLY OFF</c> applies when the batch is parsed, so the statements between them run (a
+    /// "parse-only" check has created a table this way, and left a transaction holding locks). With
+    /// <paramref name="forExplainAnalyze"/>, also a statement that ends or starts a transaction: explain_query runs it
+    /// inside a transaction that is rolled back, and a COMMIT in the text would end that transaction early.
+    /// </summary>
+    public static string? Refusal(string text, SqlDialect dialect, bool forExplainAnalyze)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        if (dialect != SqlDialect.TSql)
+        {
+            return null;
+        }
+
+        string stripped = SqlText.Strip(text, dialect);
+        if (TSqlParseOnly().IsMatch(stripped))
+        {
+            return "SET PARSEONLY is refused on every connection: inside one batch a later SET PARSEONLY OFF applies " +
+                   "when the batch is parsed, so the statements between them run. Nothing was sent. explain_query shows " +
+                   "a plan without running anything";
+        }
+
+        Match control = TSqlTransactionControl().Match(stripped);
+        if (forExplainAnalyze && control.Success)
+        {
+            return $"explain_query with analyze runs the statement inside a transaction that is rolled back, and this text " +
+                   $"holds {Normalize(control.Value)}, which would end it early. Nothing was sent";
+        }
+
+        return null;
+    }
+
+    /// <summary>What counts as a read, in a sentence, for a refusal.</summary>
+    public static string ReadRule(SqlDialect dialect) => dialect switch
+    {
+        SqlDialect.Postgres =>
+            "On a read-only connection only one read statement runs: one statement that starts with SELECT, WITH, VALUES, " +
+            "TABLE or SHOW and holds no INSERT, UPDATE, DELETE, MERGE, INTO or FOR SHARE.",
+        _ =>
+            "On a read-only connection only a read runs: a batch that starts with SELECT, WITH, DECLARE, SET, IF, USE, " +
+            "PRINT, BEGIN or WHILE and holds no INSERT, UPDATE, DELETE, MERGE, INTO, EXEC, CREATE, ALTER, DROP, " +
+            "TRUNCATE, COMMIT, ROLLBACK, BEGIN TRAN or other write; a #temp table or @table variable may be written.",
+    };
+
+    /// <summary>
+    /// Null when the T-SQL batch is a read; otherwise why it isn't. A write word whose target is a #temp table or a
+    /// @table variable doesn't count: they belong to the session, and the session ends with the call.
+    /// </summary>
+    private static string? TSqlReason(string batch)
+    {
+        string first = FirstWord(batch, skip: ";(");
+        if (!TSqlReadStarts.Contains(first, StringComparer.OrdinalIgnoreCase))
+        {
+            // A batch's first statement may call a procedure without EXEC: sp_rename …, app.rename_item ….
+            string name = FirstName(batch, skip: ";(");
+            return first.Length > 0 && (!IsKeywordLike(first) || name.Contains('.', StringComparison.Ordinal))
+                ? $"starts with {name} (a procedure call)"
+                : $"starts with {Describe(first)}";
+        }
+
+        Match phrase = TSqlWritePhrases().Match(batch);
+        if (phrase.Success)
+        {
+            return $"holds {Normalize(phrase.Value)}";
+        }
+
+        foreach (Match write in TSqlWriteWords().Matches(batch))
+        {
+            if (!TargetsSessionTable(batch, write))
+            {
+                return $"holds {write.Value.ToUpperInvariant()}";
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Whether a write word acts on a #temp table or @table variable only: <c>SELECT … INTO #t</c>, <c>INSERT [INTO] #t</c>,
+    /// <c>UPDATE #t</c>, <c>DELETE [FROM] #t</c>, <c>MERGE [INTO] #t</c>, <c>TRUNCATE TABLE #t</c>, <c>CREATE TABLE #t</c>,
+    /// <c>DROP TABLE [IF EXISTS] #t</c> (one table). Anything it can't read that way counts as a write.
+    /// </summary>
+    private static bool TargetsSessionTable(string batch, Match write)
+    {
+        int i = write.Index + write.Length;
+        string next = NextToken(batch, ref i);
+        switch (write.Value.ToUpperInvariant())
+        {
+            case "INTO":
+            case "UPDATE":
+                return IsSessionTable(next);
+            case "INSERT":
+            case "MERGE":
+                return IsSessionTable(Is(next, "INTO") ? NextToken(batch, ref i) : next);
+            case "DELETE":
+                return IsSessionTable(Is(next, "FROM") ? NextToken(batch, ref i) : next);
+            case "TRUNCATE":
+            case "CREATE":
+                return Is(next, "TABLE") && IsSessionTable(NextToken(batch, ref i));
+            case "DROP":
+                if (!Is(next, "TABLE"))
+                {
+                    return false;
+                }
+
+                string target = NextToken(batch, ref i);
+                if (Is(target, "IF"))
+                {
+                    if (!Is(NextToken(batch, ref i), "EXISTS"))
+                    {
+                        return false;
+                    }
+
+                    target = NextToken(batch, ref i);
+                }
+
+                // DROP TABLE #a, dbo.b drops a real table too.
+                return IsSessionTable(target) && !NextIsComma(batch, i);
+            default:
+                return false;
+        }
+    }
+
+    /// <summary>The first name of the text, dots included (app.rename_item), after white space and any of
+    /// <paramref name="skip"/>.</summary>
+    private static string FirstName(string text, string skip)
+    {
+        int i = 0;
+        while (i < text.Length && (char.IsWhiteSpace(text[i]) || skip.Contains(text[i])))
+        {
+            i++;
+        }
+
+        int start = i;
+        while (i < text.Length && (SqlText.IsIdentifierChar(text[i]) || text[i] == '.'))
+        {
+            i++;
+        }
+
+        return text[start..i];
+    }
+
+    /// <summary>The next run of identifier characters after white space, or "" when something else comes first.</summary>
+    private static string NextToken(string text, ref int i)
+    {
+        while (i < text.Length && char.IsWhiteSpace(text[i]))
+        {
+            i++;
+        }
+
+        int start = i;
+        while (i < text.Length && SqlText.IsIdentifierChar(text[i]))
+        {
+            i++;
+        }
+
+        return text[start..i];
+    }
+
+    private static bool NextIsComma(string text, int i)
+    {
+        while (i < text.Length && char.IsWhiteSpace(text[i]))
+        {
+            i++;
+        }
+
+        return i < text.Length && text[i] == ',';
+    }
+
+    private static bool IsSessionTable(string token) => token.Length > 1 && (token[0] == '#' || token[0] == '@');
+
+    private static bool Is(string token, string keyword) => token.Equals(keyword, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>A word that reads as a statement keyword (all letters), not a procedure name like sp_rename.</summary>
+    private static bool IsKeywordLike(string word) => word.All(char.IsLetter);
+
+    /// <summary>A matched phrase in capitals with single spaces: "BEGIN TRAN".</summary>
+    private static string Normalize(string phrase) =>
+        string.Join(' ', phrase.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)).ToUpperInvariant();
+
+    /// <summary>Null when the statement is a read; otherwise why it isn't.</summary>
+    private static string? PostgresReason(string statement)
+    {
+        string first = FirstWord(statement, skip: "(");
+        if (!PostgresReadStarts.Contains(first, StringComparer.OrdinalIgnoreCase))
+        {
+            string hint = first.Equals("EXPLAIN", StringComparison.OrdinalIgnoreCase) ? " (explain_query shows a plan)" : "";
+            return $"starts with {Describe(first)}{hint}";
+        }
+
+        Match write = PostgresWriteWords().Match(statement);
+        if (write.Success)
+        {
+            return $"holds {write.Value.ToUpperInvariant()}";
+        }
+
+        Match share = PostgresForShare().Match(statement);
+        if (share.Success)
+        {
+            return "holds FOR SHARE, which locks rows";
+        }
+
+        return null;
+    }
+
+    /// <summary>The first word of the statement, after white space and any of <paramref name="skip"/>.</summary>
+    internal static string FirstWord(string statement, string skip)
+    {
+        int i = 0;
+        while (i < statement.Length && (char.IsWhiteSpace(statement[i]) || skip.Contains(statement[i])))
+        {
+            i++;
+        }
+
+        int start = i;
+        while (i < statement.Length && (char.IsLetter(statement[i]) || statement[i] == '_'))
+        {
+            i++;
+        }
+
+        return statement[start..i];
+    }
+
+    private static string Describe(string word) => word.Length == 0 ? "no keyword" : word.ToUpperInvariant();
+}

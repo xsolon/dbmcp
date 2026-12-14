@@ -1,0 +1,332 @@
+using System;
+using System.Diagnostics;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.Data.SqlClient;
+using ModelContextProtocol;
+using Xsolon.DbMcp.Connections;
+using Xunit;
+
+namespace Xsolon.DbMcp.IntegrationTests;
+
+/// <summary>Every tool against a real SQL Server (the docker-compose container), and the rules that need one to prove.</summary>
+[Collection(SqlServerCollection.Name)]
+public sealed class SqlServerToolTests
+{
+    private readonly SqlServerFixture _db;
+
+    public SqlServerToolTests(SqlServerFixture db)
+    {
+        _db = db;
+    }
+
+    private static CancellationToken None => CancellationToken.None;
+
+    private Task<string> Run(string connection, string query, string? database = null, int? timeoutSeconds = null) =>
+        _db.Runner.ExecuteQueryAsync(connection, query, database, null, null, timeoutSeconds, None);
+
+    private async Task<int> ItemCountAsync() => Convert.ToInt32(await _db.ScalarAsync("SELECT count(*) FROM app.items"));
+
+    [SqlServerFact]
+    public void List_connections_shows_the_four()
+    {
+        string text = _db.Runner.ListConnections();
+
+        Assert.Contains($"| ss | sqlserver |", text);
+        Assert.Contains($"| {_db.Database} | no | test database | ok |", text);
+        Assert.Contains($"| {_db.Database} | yes | test database, read-only | ok |", text);
+        Assert.Contains("| (none: pass database) | no | the test server, no database | ok |", text);
+        Assert.DoesNotContain("Password", text, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [SqlServerFact]
+    public async Task A_server_level_connection_lists_the_test_database_and_the_system_ones()
+    {
+        string text = await _db.Runner.ListDatabasesAsync("ss-server", None);
+
+        Assert.Contains("- " + _db.Database, text);
+        Assert.Contains("- master", text);
+        Assert.True(text.IndexOf("- " + _db.Database, StringComparison.Ordinal) < text.IndexOf("- master", StringComparison.Ordinal), "user databases come first");
+    }
+
+    [SqlServerFact]
+    public async Task A_server_level_connection_needs_a_database_and_names_them()
+    {
+        McpException ex = await Assert.ThrowsAsync<McpException>(() => Run("ss-server", "SELECT 1"));
+        string named = await Run("ss-server", "SELECT DB_NAME() AS db", _db.Database);
+        string upper = await Run("ss-server", "SELECT DB_NAME() AS db", _db.Database.ToUpperInvariant());
+
+        Assert.Contains("names no database of its own: pass database, one of:", ex.Message);
+        Assert.Contains(_db.Database, ex.Message);
+        Assert.Contains("| " + _db.Database + " |", named);
+        Assert.Contains("| " + _db.Database + " |", upper);
+    }
+
+    [SqlServerFact]
+    public async Task Execute_query_returns_a_table()
+    {
+        string text = await Run("ss", "SELECT id, name FROM app.items ORDER BY id");
+
+        Assert.Contains("Result set 1: 3 rows", text);
+        Assert.Contains("| id | name |", text);
+        Assert.Contains("| 1 | one |", text);
+    }
+
+    [SqlServerFact]
+    public async Task A_batch_gives_its_result_sets_and_its_messages()
+    {
+        string text = await Run("ss", "SELECT 1 AS a; SELECT 2 AS b; PRINT 'printed here'");
+
+        Assert.Contains("Result set 1: 1 row", text);
+        Assert.Contains("Result set 2: 1 row", text);
+        Assert.Contains("Messages:", text);
+        Assert.Contains("- printed here", text);
+    }
+
+    [SqlServerFact]
+    public async Task A_database_error_reads_as_SQL_Server_shows_it()
+    {
+        McpException ex = await Assert.ThrowsAsync<McpException>(() => Run("ss", "SELECT * FROM app.nope"));
+
+        Assert.StartsWith("Msg 208, Level 16, State 1, Line 1: Invalid object name 'app.nope'.", ex.Message);
+    }
+
+    [SqlServerFact]
+    public async Task A_CLR_type_is_shown_as_unreadable_and_the_rest_of_the_row_comes_back()
+    {
+        string text = await Run("ss", "SELECT CAST('/1/' AS hierarchyid) AS h, CAST('/1/' AS hierarchyid).ToString() AS h_text, 7 AS n");
+
+        Assert.Contains("hierarchyid: unreadable here; cast it to text>", text);
+        Assert.Contains("| /1/ | 7 |", text);
+    }
+
+    [SqlServerFact]
+    public async Task List_schemas_and_objects()
+    {
+        string schemas = await _db.Runner.ListSchemasAsync("ss", null, None);
+        string all = await _db.Runner.ListObjectsAsync("ss", null, "app", null, null, None);
+        string views = await _db.Runner.ListObjectsAsync("ss", null, null, "view", null, None);
+        string named = await _db.Runner.ListObjectsAsync("ss", null, null, null, "ITEM_N%", None);
+
+        Assert.Contains("| app |", schemas);
+        Assert.Contains("| dbo |", schemas);
+        Assert.DoesNotContain("| sys |", schemas);
+        Assert.DoesNotContain("db_datareader", schemas);
+        Assert.Contains("| app | items | table |", all);
+        Assert.Contains("| app | item_names | view |", all);
+        Assert.Contains("| app | item_count | function |", all);
+        Assert.Contains("| app | rename_item | procedure |", all);
+        Assert.Contains("| app | item_seq | sequence |", all);
+        Assert.Contains("1 object in", views);
+        Assert.Contains("| app | item_names | view |", named);
+        Assert.Contains("| app | item_notes | table |", named);
+    }
+
+    [SqlServerFact]
+    public async Task Describe_a_table()
+    {
+        string text = await _db.Runner.DescribeObjectAsync("ss", "app.items", null, None);
+
+        Assert.Contains("## app.items (table)", text);
+        Assert.Contains("Comment: items for the dbmcp tests", text);
+        Assert.Contains("| name | nvarchar(50) | not null |", text);
+        Assert.Contains("| update_date | date | null | (CONVERT([date],getdate())) |", text);
+        Assert.Contains("| Delete | bit | null |", text);
+        Assert.Contains("| pk_items | primary key | PRIMARY KEY CLUSTERED (id) |", text);
+        Assert.Contains("NONCLUSTERED INDEX items_name (name)", text);
+        Assert.Contains("| fk_notes_item | app.item_notes | FOREIGN KEY (item_id) REFERENCES app.items (id) |", text);
+    }
+
+    [SqlServerFact]
+    public async Task Describe_a_view_a_function_a_procedure_and_a_sequence()
+    {
+        string view = await _db.Runner.DescribeObjectAsync("ss", "item_names", null, None);
+        string function = await _db.Runner.DescribeObjectAsync("ss", "app.item_count", null, None);
+        string procedure = await _db.Runner.DescribeObjectAsync("ss", "[app].[rename_item]", null, None);
+        string sequence = await _db.Runner.DescribeObjectAsync("ss", "app.item_seq", null, None);
+
+        Assert.Contains("CREATE VIEW app.item_names AS SELECT id, name FROM app.items", view);
+        Assert.Contains("Returns: int", function);
+        Assert.Contains("Language: SQL", function);
+        Assert.Contains("Parameters: @id int, @name nvarchar(50)", procedure);
+        Assert.Contains("### Sequence", sequence);
+        Assert.Contains("| int | 1 | 1 |", sequence);
+    }
+
+    [SqlServerFact]
+    public async Task Without_VIEW_DEFINITION_a_definition_is_said_to_be_hidden_not_empty()
+    {
+        string text = await _db.Runner.DescribeObjectAsync("ss-reader", "app.item_names", null, None);
+
+        Assert.Contains("## app.item_names (view)", text);
+        Assert.Contains(SqlServerEngine.NoDefinition, text);
+    }
+
+    [SqlServerFact]
+    public async Task Describe_something_that_isnt_there()
+    {
+        McpException ex = await Assert.ThrowsAsync<McpException>(() => _db.Runner.DescribeObjectAsync("ss", "app.nothing", null, None));
+
+        Assert.Contains("no table, view, sequence, procedure or function named app.nothing", ex.Message);
+    }
+
+    [SqlServerFact]
+    public async Task Showplan_plans_a_delete_and_runs_nothing()
+    {
+        string text = await _db.Runner.ExplainQueryAsync("ss", "DELETE FROM app.items WHERE id = 1", null, null, None);
+
+        Assert.Contains("Plan from SET SHOWPLAN_ALL: the statement did not run.", text);
+        Assert.Contains("| StmtText | EstimateRows | EstimateIO | EstimateCPU | TotalSubtreeCost |", text);
+        Assert.Contains("Clustered Index Delete", text);
+        Assert.Equal(3, await ItemCountAsync());
+    }
+
+    [SqlServerFact]
+    public async Task Explain_analyze_of_a_delete_runs_it_and_rolls_it_back()
+    {
+        string text = await _db.Runner.ExplainQueryAsync("ss", "DELETE FROM app.items WHERE id = 2", null, true, None);
+
+        Assert.Contains("Plan from SET STATISTICS PROFILE: the statement ran inside a transaction that was rolled back.", text);
+        Assert.Contains("| Rows | Executes | StmtText |", text);
+        Assert.Equal(3, await ItemCountAsync());
+    }
+
+    [SqlServerFact]
+    public async Task Explain_refuses_two_statements_and_runs_neither()
+    {
+        McpException ex = await Assert.ThrowsAsync<McpException>(() =>
+            _db.Runner.ExplainQueryAsync("ss", "SELECT 1; DELETE FROM app.items", null, true, None));
+
+        Assert.Contains("takes one statement", ex.Message);
+        Assert.Equal(3, await ItemCountAsync());
+    }
+
+    [SqlServerFact]
+    public async Task A_login_without_SHOWPLAN_is_told_so()
+    {
+        McpException ex = await Assert.ThrowsAsync<McpException>(() =>
+            _db.Runner.ExplainQueryAsync("ss-reader", "SELECT * FROM app.items", null, null, None));
+
+        Assert.Contains("no SHOWPLAN permission in this database (Msg 262)", ex.Message);
+    }
+
+    [SqlServerFact]
+    public async Task A_transaction_a_batch_leaves_open_is_rolled_back_and_said_so()
+    {
+        string text = await Run("ss", "BEGIN TRAN; UPDATE app.items SET name = N'held' WHERE id = 1");
+
+        Assert.Contains("Rows affected: 1.", text);
+        Assert.Contains("This batch left a transaction open; it was rolled back.", text);
+        Assert.Equal("one", await _db.ScalarAsync("SELECT name FROM app.items WHERE id = 1"));
+        Assert.Equal(0, Convert.ToInt32(await _db.ScalarAsync(
+            $"SELECT count(*) FROM sys.dm_tran_session_transactions t JOIN sys.dm_exec_sessions s ON s.session_id = t.session_id WHERE s.program_name = N'{_db.ApplicationName}'")));
+    }
+
+    [SqlServerFact]
+    public async Task A_batch_that_leaves_NOEXEC_or_SHOWPLAN_on_is_said_to_be_unreadable()
+    {
+        string noexec = await Run("ss", "SET NOEXEC ON; SELECT 1");
+        string showplan = await Run("ss", "SET SHOWPLAN_ALL ON");
+
+        Assert.Contains("couldn't be read after the batch (it may have left SET NOEXEC, FMTONLY or SHOWPLAN on)", noexec);
+        Assert.Contains("couldn't be read after the batch", showplan);
+    }
+
+    /// <summary>
+    /// A batch that has created a table in real use. The tool refuses it and nothing is created. The same batch sent
+    /// straight through SqlClient does create the table: that is why the refusal exists. If that half ever fails,
+    /// record what the server does before changing the rule.
+    /// </summary>
+    [SqlServerFact]
+    public async Task SET_PARSEONLY_is_refused_because_it_runs_what_sits_between_on_and_off()
+    {
+        const string batch = "SET PARSEONLY ON; CREATE TABLE app.parsed_only (i int); SET PARSEONLY OFF;";
+
+        McpException refused = await Assert.ThrowsAsync<McpException>(() => Run("ss", batch));
+        object? afterTool = await _db.ScalarAsync("SELECT OBJECT_ID(N'app.parsed_only')");
+
+        await using (SqlConnection direct = await _db.OpenAdminAsync())
+        {
+            await SqlServerFixture.ExecuteAsync(direct, batch);
+        }
+
+        object? afterDirect = await _db.ScalarAsync("SELECT OBJECT_ID(N'app.parsed_only')");
+
+        Assert.Contains("SET PARSEONLY is refused on every connection", refused.Message);
+        Assert.Null(afterTool);
+        Assert.NotNull(afterDirect);
+    }
+
+    [SqlServerFact]
+    public async Task A_read_only_connection_runs_a_read_batch_with_a_temp_table()
+    {
+        string text = await Run("ss-ro", "DECLARE @min int = 2; SELECT * INTO #t FROM app.items WHERE id >= @min; SELECT count(*) AS n FROM #t");
+
+        Assert.Contains("| n |", text);
+        Assert.Contains("| 2 |", text);
+    }
+
+    [SqlServerFact]
+    public async Task A_read_only_connection_refuses_a_write_before_sending_it()
+    {
+        McpException update = await Assert.ThrowsAsync<McpException>(() => Run("ss-ro", "UPDATE app.items SET name = N'x'"));
+        McpException commit = await Assert.ThrowsAsync<McpException>(() => Run("ss-ro", "COMMIT; INSERT INTO app.items (id, name) VALUES (9, N'nine')"));
+        McpException procedure = await Assert.ThrowsAsync<McpException>(() => Run("ss-ro", "app.rename_item 1, N'x'"));
+
+        Assert.StartsWith("Refused, and nothing was sent", update.Message);
+        Assert.StartsWith("Refused, and nothing was sent", commit.Message);
+        Assert.Contains("(a procedure call)", procedure.Message);
+        Assert.Equal(3, await ItemCountAsync());
+        Assert.Equal("one", await _db.ScalarAsync("SELECT name FROM app.items WHERE id = 1"));
+    }
+
+    [SqlServerFact]
+    public async Task Elsewhere_the_login_decides_what_can_be_written()
+    {
+        string updated = await Run("ss", "UPDATE app.items SET name = N'three' WHERE id = 3");
+        McpException denied = await Assert.ThrowsAsync<McpException>(() => Run("ss-reader", "UPDATE app.items SET name = N'x' WHERE id = 3"));
+        string read = await Run("ss-reader", "SELECT name FROM app.items WHERE id = 3");
+
+        Assert.Contains("Rows affected: 1.", updated);
+        Assert.StartsWith("Msg 229, Level 14", denied.Message);
+        Assert.Contains("| three |", read);
+    }
+
+    [SqlServerFact]
+    public async Task A_statement_past_its_timeout_is_cancelled_and_said_so()
+    {
+        var clock = Stopwatch.StartNew();
+        McpException ex = await Assert.ThrowsAsync<McpException>(() => Run("ss", "WAITFOR DELAY '00:00:10'", timeoutSeconds: 1));
+
+        Assert.Contains("ran past its 1 s timeout", ex.Message);
+        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(8), clock.Elapsed.ToString());
+    }
+
+    [SqlServerFact]
+    public async Task A_database_the_connection_doesnt_reach_is_rejected()
+    {
+        McpException ex = await Assert.ThrowsAsync<McpException>(() => Run("ss", "SELECT 1", "no_such_database_here"));
+
+        Assert.Contains("reaches no database named 'no_such_database_here'", ex.Message);
+    }
+
+    [SqlServerFact]
+    public async Task No_session_is_left_behind()
+    {
+        await Run("ss", "SELECT 1");
+        await _db.Runner.ListSchemasAsync("ss-ro", null, None);
+        await _db.Runner.ListDatabasesAsync("ss-server", None);
+
+        int sessions = -1;
+        for (var clock = Stopwatch.StartNew(); clock.Elapsed < TimeSpan.FromSeconds(5); await Task.Delay(100))
+        {
+            sessions = await _db.OpenSessionsAsync();
+            if (sessions == 0)
+            {
+                break;
+            }
+        }
+
+        Assert.Equal(0, sessions);
+    }
+}

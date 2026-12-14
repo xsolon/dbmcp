@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Xsolon.DbMcp/Xsolon.DbMcp.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Xsolon.DbMcp.IntegrationTests/Xsolon.DbMcp.IntegrationTests.csproj" />
+    <Project Path="tests/Xsolon.DbMcp.Tests/Xsolon.DbMcp.Tests.csproj" />
+  </Folder>
+</Solution>

@@ -1,0 +1,254 @@
+using System;
+using System.Diagnostics;
+using System.Threading;
+using System.Threading.Tasks;
+using ModelContextProtocol;
+using Xunit;
+
+namespace Xsolon.DbMcp.IntegrationTests;
+
+/// <summary>Every tool against a real Postgres (the docker-compose container), and the rules that need one to prove.</summary>
+[Collection(PostgresCollection.Name)]
+public sealed class PostgresToolTests
+{
+    private readonly PostgresFixture _db;
+
+    public PostgresToolTests(PostgresFixture db)
+    {
+        _db = db;
+    }
+
+    private string S => _db.Schema;
+
+    private static CancellationToken None => CancellationToken.None;
+
+    [PostgresFact]
+    public void List_connections_shows_the_three()
+    {
+        string text = _db.Runner.ListConnections();
+
+        Assert.Contains("| pg | postgres |", text);
+        Assert.Contains("| pg-ro | postgres |", text);
+        Assert.Contains("| yes | test database, read-only | ok |", text);
+        Assert.DoesNotContain("Password", text, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [PostgresFact]
+    public async Task List_databases_includes_the_test_database()
+    {
+        string text = await _db.Runner.ListDatabasesAsync("pg", None);
+
+        Assert.Contains("- " + _db.Database, text);
+    }
+
+    [PostgresFact]
+    public async Task Execute_query_returns_a_table()
+    {
+        string text = await _db.Runner.ExecuteQueryAsync("pg", $"SELECT id, name FROM {S}.items ORDER BY id", null, null, null, null, None);
+
+        Assert.Contains("Result set 1: 3 rows", text);
+        Assert.Contains("| id | name |", text);
+        Assert.Contains("| 1 | one |", text);
+    }
+
+    [PostgresFact]
+    public async Task Several_statements_give_several_result_sets()
+    {
+        string text = await _db.Runner.ExecuteQueryAsync("pg", "SELECT 1 AS a; SELECT 2 AS b", null, null, null, null, None);
+
+        Assert.Contains("Result set 1: 1 row", text);
+        Assert.Contains("Result set 2: 1 row", text);
+        Assert.Contains("| b |", text);
+    }
+
+    [PostgresFact]
+    public async Task A_database_error_keeps_its_sqlstate()
+    {
+        McpException ex = await Assert.ThrowsAsync<McpException>(() =>
+            _db.Runner.ExecuteQueryAsync("pg", $"SELECT * FROM {S}.nothing_here", null, null, null, null, None));
+
+        Assert.Contains("(SQLSTATE 42P01)", ex.Message);
+    }
+
+    [PostgresFact]
+    public async Task Notices_are_shown()
+    {
+        string text = await _db.Runner.ExecuteQueryAsync("pg", "DO $$BEGIN RAISE NOTICE 'hello from dbmcp'; END$$", null, null, null, null, None);
+
+        Assert.Contains("NOTICE: hello from dbmcp", text);
+    }
+
+    [PostgresFact]
+    public async Task List_schemas_and_objects()
+    {
+        string schemas = await _db.Runner.ListSchemasAsync("pg", null, None);
+        string objects = await _db.Runner.ListObjectsAsync("pg", null, S, null, null, None);
+        string views = await _db.Runner.ListObjectsAsync("pg", null, S, "view", null, None);
+        string like = await _db.Runner.ListObjectsAsync("pg", null, null, null, "ITEM\\_C%", None);
+
+        Assert.Contains("| " + S + " |", schemas);
+        Assert.DoesNotContain("| pg_catalog |", schemas);
+        Assert.Contains($"| {S} | items | table |", objects);
+        Assert.Contains($"| {S} | item_names | view |", objects);
+        Assert.Contains($"| {S} | item_count | function |", objects);
+        Assert.Contains($"| {S} | item_seq | sequence |", objects);
+        Assert.Contains("1 object in", views);
+        Assert.Contains($"| {S} | item_count | function |", like);
+        Assert.DoesNotContain("| items |", like);
+    }
+
+    [PostgresFact]
+    public async Task Describe_a_table()
+    {
+        string text = await _db.Runner.DescribeObjectAsync("pg", $"{S}.items", null, None);
+
+        Assert.Contains($"## {S}.items (table)", text);
+        Assert.Contains("Comment: items for the dbmcp tests", text);
+        Assert.Contains("| id | integer | not null |", text);
+        Assert.Contains("| update_date | date | null | CURRENT_DATE |", text);
+        Assert.Contains("PRIMARY KEY (id)", text);
+        Assert.Contains("CREATE INDEX items_name ON", text);
+    }
+
+    [PostgresFact]
+    public async Task Describe_a_view_a_function_and_a_sequence()
+    {
+        string view = await _db.Runner.DescribeObjectAsync("pg", $"{S}.item_names", null, None);
+        string function = await _db.Runner.DescribeObjectAsync("pg", $"{S}.ITEM_COUNT", null, None);
+        string sequence = await _db.Runner.DescribeObjectAsync("pg", $"{S}.item_seq", null, None);
+
+        Assert.Contains("### Definition", view);
+        Assert.Contains("SELECT id,", view);
+        Assert.Contains("Returns: bigint", function);
+        Assert.Contains("Language: sql", function);
+        Assert.Contains("count(*)", function);
+        Assert.Contains("| bigint | 1 | 1 |", sequence);
+    }
+
+    [PostgresFact]
+    public async Task Describe_something_that_isnt_there()
+    {
+        McpException ex = await Assert.ThrowsAsync<McpException>(() =>
+            _db.Runner.DescribeObjectAsync("pg", $"{S}.x'; DROP TABLE y; --", null, None));
+
+        Assert.Contains("no table, view, sequence, procedure or function named", ex.Message);
+    }
+
+    [PostgresFact]
+    public async Task Explain_plans_without_running()
+    {
+        string text = await _db.Runner.ExplainQueryAsync("pg", $"SELECT * FROM {S}.items WHERE id = 1", null, null, None);
+
+        Assert.Contains("Plan from EXPLAIN: the statement did not run.", text);
+        Assert.Contains("Scan", text);
+    }
+
+    [PostgresFact]
+    public async Task Explain_refuses_two_statements_and_runs_neither()
+    {
+        await Assert.ThrowsAsync<McpException>(() =>
+            _db.Runner.ExplainQueryAsync("pg", $"SELECT 1; DELETE FROM {S}.items", null, null, None));
+
+        Assert.Equal(3L, await _db.ScalarAsync($"SELECT count(*) FROM {S}.items"));
+    }
+
+    [PostgresFact]
+    public async Task Explain_analyze_of_an_insert_leaves_no_row()
+    {
+        string text = await _db.Runner.ExplainQueryAsync("pg", $"INSERT INTO {S}.items (id, name) VALUES (99, 'ghost')", null, true, None);
+
+        Assert.Contains("rolled back", text);
+        Assert.Contains("Insert on items", text);
+        Assert.Equal(0L, await _db.ScalarAsync($"SELECT count(*) FROM {S}.items WHERE id = 99"));
+    }
+
+    [PostgresFact]
+    public async Task A_read_only_connection_refuses_create_table_before_sending_it()
+    {
+        McpException create = await Assert.ThrowsAsync<McpException>(() =>
+            _db.Runner.ExecuteQueryAsync("pg-ro", $"CREATE TABLE {S}.nope (i int)", null, null, null, null, None));
+        McpException commit = await Assert.ThrowsAsync<McpException>(() =>
+            _db.Runner.ExecuteQueryAsync("pg-ro", $"COMMIT; CREATE TABLE {S}.nope2 (i int)", null, null, null, null, None));
+
+        Assert.StartsWith("Refused, and nothing was sent", create.Message);
+        Assert.StartsWith("Refused, and nothing was sent", commit.Message);
+        Assert.Equal(0L, await _db.ScalarAsync($"SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = '{S}' AND c.relname IN ('nope', 'nope2')"));
+    }
+
+    [PostgresFact]
+    public async Task A_read_only_connection_runs_reads_in_a_read_only_transaction()
+    {
+        string read = await _db.Runner.ExecuteQueryAsync("pg-ro", $"SELECT count(*) AS n FROM {S}.items", null, null, null, null, None);
+
+        // nextval passes the read check (it is a SELECT) but writes: the read-only transaction stops it.
+        McpException write = await Assert.ThrowsAsync<McpException>(() =>
+            _db.Runner.ExecuteQueryAsync("pg-ro", $"SELECT nextval('{S}.item_seq')", null, null, null, null, None));
+
+        Assert.Contains("| 3 |", read);
+        Assert.Contains("read-only transaction", write.Message);
+        Assert.Contains("25006", write.Message);
+    }
+
+    [PostgresFact]
+    public async Task Elsewhere_the_login_decides_what_can_be_written()
+    {
+        string updated = await _db.Runner.ExecuteQueryAsync("pg", $"UPDATE {S}.items SET name = 'three' WHERE id = 3", null, null, null, null, None);
+        McpException denied = await Assert.ThrowsAsync<McpException>(() =>
+            _db.Runner.ExecuteQueryAsync("pg-reader", $"UPDATE {S}.items SET name = 'x' WHERE id = 3", null, null, null, null, None));
+        string read = await _db.Runner.ExecuteQueryAsync("pg-reader", $"SELECT name FROM {S}.items WHERE id = 3", null, null, null, null, None);
+
+        Assert.Contains("Rows affected: 1.", updated);
+        Assert.Contains("42501", denied.Message);
+        Assert.Contains("| three |", read);
+    }
+
+    [PostgresFact]
+    public async Task A_transaction_a_call_leaves_open_is_rolled_back()
+    {
+        await _db.Runner.ExecuteQueryAsync("pg", $"BEGIN; UPDATE {S}.items SET name = 'held' WHERE id = 2", null, null, null, null, None);
+
+        Assert.Equal("two", await _db.ScalarAsync($"SELECT name FROM {S}.items WHERE id = 2"));
+    }
+
+    [PostgresFact]
+    public async Task A_statement_past_its_timeout_is_cancelled_and_said_so()
+    {
+        var clock = Stopwatch.StartNew();
+        McpException ex = await Assert.ThrowsAsync<McpException>(() =>
+            _db.Runner.ExecuteQueryAsync("pg", "SELECT pg_sleep(10)", null, null, null, 1, None));
+
+        Assert.Contains("ran past its 1 s timeout", ex.Message);
+        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(8), clock.Elapsed.ToString());
+    }
+
+    [PostgresFact]
+    public async Task A_database_the_connection_doesnt_reach_is_rejected()
+    {
+        McpException ex = await Assert.ThrowsAsync<McpException>(() =>
+            _db.Runner.ExecuteQueryAsync("pg", "SELECT 1", "no_such_database_here", null, null, null, None));
+        string own = await _db.Runner.ExecuteQueryAsync("pg", "SELECT current_database() AS db", _db.Database, null, null, null, None);
+
+        Assert.Contains("reaches no database named 'no_such_database_here'", ex.Message);
+        Assert.Contains("| " + _db.Database + " |", own);
+    }
+
+    [PostgresFact]
+    public async Task No_session_is_left_behind()
+    {
+        await _db.Runner.ExecuteQueryAsync("pg", "SELECT 1", null, null, null, null, None);
+        await _db.Runner.ListSchemasAsync("pg-ro", null, None);
+
+        // The backend exits a moment after the client closes.
+        long sessions = -1;
+        for (var clock = Stopwatch.StartNew(); clock.Elapsed < TimeSpan.FromSeconds(5); await Task.Delay(100))
+        {
+            sessions = (long)(await _db.ScalarAsync($"SELECT count(*) FROM pg_stat_activity WHERE application_name = '{_db.ApplicationName}'"))!;
+            if (sessions == 0)
+            {
+                break;
+            }
+        }
+
+        Assert.Equal(0L, sessions);
+    }
+}
