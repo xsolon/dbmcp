@@ -19,7 +19,7 @@ The first public release.
 
 ### Tests
 
-- The integration tests run against `docker-compose.yml` (Postgres 18 and SQL Server 2022) on any OS with Docker. They
+- The integration tests run against `docker-compose.yml` (Postgres 19 and SQL Server 2025) on any OS with Docker. They
   replace a Windows-only setup script. CI runs them on Linux.
 - The test count is unchanged. The tests use neutral names, and the assertions on the default application name, the
   connection-limit message, the read-only refusal and the Integrated Security label follow the changes above.
