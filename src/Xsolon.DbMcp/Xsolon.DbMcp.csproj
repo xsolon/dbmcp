@@ -43,13 +43,13 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="ModelContextProtocol" Version="2.4.0" />
-    <PackageReference Include="Microsoft.Extensions.Hosting" Version="10.0.15" />
+    <PackageReference Include="ModelContextProtocol" Version="2.4.1" />
+    <PackageReference Include="Microsoft.Extensions.Hosting" Version="11.0.1" />
     <!-- 10.x and not below: from 10.0, `Root Certificate` is the only root trusted, where earlier versions added it to
          the machine's store. -->
-    <PackageReference Include="Npgsql" Version="10.0.3" />
+    <PackageReference Include="Npgsql" Version="11.0.0" />
     <!-- The SQL Server engine. Integrated Security uses SSPI on Windows and Kerberos elsewhere. -->
-    <PackageReference Include="Microsoft.Data.SqlClient" Version="7.1.2" />
+    <PackageReference Include="Microsoft.Data.SqlClient" Version="8.0.0" />
   </ItemGroup>
 
 </Project>
