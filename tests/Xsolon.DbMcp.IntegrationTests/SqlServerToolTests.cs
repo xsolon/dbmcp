@@ -101,6 +101,25 @@ public sealed class SqlServerToolTests
     }
 
     [SqlServerFact]
+    public async Task A_vector_column_shows_its_values_as_the_array_CAST_reads_back()
+    {
+        string text = await Run("ss", """
+            CREATE TABLE #embeddings (id int NOT NULL, v vector(3) NULL);
+            INSERT #embeddings (id, v) VALUES (1, '[1,2,3]'), (2, '[0.5,-1.25,1e-7]'), (3, NULL);
+            SELECT id, v FROM #embeddings ORDER BY id;
+            """);
+        string again = await Run("ss", "SELECT CAST('[0.5,-1.25,1E-07]' AS vector(3)) AS v");
+        string cut = await _db.Runner.ExecuteQueryAsync("ss", "SELECT CAST('[0.5,-1.25,1e-7]' AS vector(3)) AS v", null, null, 8, null, None);
+
+        Assert.Contains("| 1 | [1,2,3] |", text);
+        Assert.Contains("| 2 | [0.5,-1.25,1E-07] |", text);
+        Assert.Contains("| 3 | NULL |", text);
+        Assert.Contains("| [0.5,-1.25,1E-07] |", again);
+        Assert.Contains("| [0.5,-1.… |", cut);
+        Assert.Contains("Values longer than 8 characters were cut", cut);
+    }
+
+    [SqlServerFact]
     public async Task List_schemas_and_objects()
     {
         string schemas = await _db.Runner.ListSchemasAsync("ss", null, None);

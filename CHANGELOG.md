@@ -3,9 +3,26 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.3.0] - 2026-12-14
+## [1.3.1] - 2026-12-14
 
 The first public release.
+
+### Fixed
+
+- A SQL Server `vector` value shows its numbers, where it showed its .NET type name. It shows as the JSON array that
+  SQL Server reads in `CAST`, such as `[1,2,3]` or `[0.5,-1.25]`, each number in invariant culture and as short as it
+  can be while it still reads back as the same value. A long vector is cut at `maxCellLength` like any other value,
+  and a NULL vector shows as `NULL`.
+- A `float16` vector, which SQL Server 2025 allows only with the database scoped configuration `PREVIEW_FEATURES` on,
+  comes from the server as JSON text and shows as that text. When SqlClient reads one as `SqlVector<Half>`, from a
+  server that sends it in binary, it shows as a JSON array like a `float32` one.
+
+### Tests
+
+- Unit tests pin how a vector shows: the array, invariant numbers, a `float16` vector, NULL, and a long one cut.
+- An integration test reads a `vector` column on SQL Server 2025 and casts the array it shows back to a vector.
+
+## [1.3.0] - 2026-12-14
 
 ### Changed
 

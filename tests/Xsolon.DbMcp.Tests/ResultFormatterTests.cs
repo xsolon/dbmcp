@@ -1,9 +1,11 @@
 using System;
 using System.Data;
 using System.Data.Common;
+using System.Globalization;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Data.SqlTypes;
 using Xsolon.DbMcp.Configuration;
 using Xsolon.DbMcp.Connections;
 using Xsolon.DbMcp.Output;
@@ -123,6 +125,56 @@ public class ResultFormatterTests
 
         Assert.Equal("0xABABABAB…", text);
         Assert.True(cut);
+    }
+
+    [Fact]
+    public void A_vector_is_the_JSON_array_that_SQL_Server_casts_from()
+    {
+        Assert.Equal("[1,2,3]", ResultFormatter.FormatValue(new SqlVector<float>(new float[] { 1, 2, 3 }), 500, out bool cut));
+        Assert.Equal("[0.5,-1.25]", ResultFormatter.FormatValue(new SqlVector<float>(new[] { 0.5f, -1.25f }), 500, out _));
+        Assert.False(cut);
+    }
+
+    [Fact]
+    public void A_vector_number_is_invariant_and_as_short_as_reads_back()
+    {
+        CultureInfo culture = CultureInfo.CurrentCulture;
+        CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("de-DE");
+        try
+        {
+            string text = ResultFormatter.FormatValue(new SqlVector<float>(new[] { 0.1f, 3.1415927f, 1e-7f, 100000f }), 500, out _);
+
+            Assert.Equal("[0.1,3.1415927,1E-07,100000]", text);
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = culture;
+        }
+    }
+
+    [Fact]
+    public void A_float16_vector_shows_its_values_too()
+    {
+        var vector = new SqlVector<Half>(new[] { (Half)0.5, (Half)(-1.25), (Half)0.1 });
+
+        Assert.Equal("[0.5,-1.25,0.1]", ResultFormatter.FormatValue(vector, 500, out _));
+    }
+
+    [Fact]
+    public void A_null_vector_is_NULL()
+    {
+        Assert.Equal("NULL", ResultFormatter.FormatValue(SqlVector<float>.CreateNull(3), 500, out _));
+    }
+
+    [Fact]
+    public async Task A_long_vector_is_cut_like_any_other_value()
+    {
+        var vector = new SqlVector<float>(Enumerable.Range(1, 20).Select(i => (float)i).ToArray());
+
+        string text = await Format(Table(1, _ => vector).CreateDataReader(), new ExecuteOptions(200, 10, 90));
+
+        Assert.Contains("| 1 | [1,2,3,4,5… |", text);
+        Assert.Contains("Values longer than 10 characters were cut", text);
     }
 
     [Fact]

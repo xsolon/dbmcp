@@ -7,6 +7,7 @@ using System.Linq;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Data.SqlTypes;
 using Xsolon.DbMcp.Configuration;
 using Xsolon.DbMcp.Connections;
 
@@ -219,8 +220,8 @@ internal sealed class ResultFormatter
         return EscapeCell(text);
     }
 
-    /// <summary>A value as text: NULL for null, ISO dates, invariant numbers, 0x hex for bytes, {…} for arrays.
-    /// Cut to <paramref name="maxLength"/> characters with "…".</summary>
+    /// <summary>A value as text: NULL for null, ISO dates, invariant numbers, 0x hex for bytes, {…} for arrays, […] for
+    /// SQL Server vectors. Cut to <paramref name="maxLength"/> characters with "…".</summary>
     public static string FormatValue(object? value, int maxLength, out bool cut)
     {
         string text = value switch
@@ -238,6 +239,10 @@ internal sealed class ResultFormatter
             BitArray bits => string.Concat(bits.Cast<bool>().Select(x => x ? '1' : '0')),
             IDictionary dictionary => "{" + string.Join(", ", dictionary.Keys.Cast<object>().Select(k => $"{FormatValue(k, int.MaxValue, out _)}={FormatValue(dictionary[k], int.MaxValue, out _)}")) + "}",
             Array array => "{" + string.Join(",", array.Cast<object?>().Select(x => FormatValue(x, int.MaxValue, out _))) + "}",
+            // A SQL Server vector. SqlClient gives a float16 one as SqlVector<Half> only when the server sends it in
+            // binary; otherwise it is the server's own JSON text, a string.
+            SqlVector<float> vector => vector.IsNull ? "NULL" : JsonArray(vector.Memory.Span),
+            SqlVector<Half> vector => vector.IsNull ? "NULL" : JsonArray(vector.Memory.Span),
             IFormattable formattable => formattable.ToString(null, CultureInfo.InvariantCulture),
             _ => value.ToString() ?? "",
         };
@@ -250,6 +255,24 @@ internal sealed class ResultFormatter
 
         cut = value is byte[] b2 && b2.Length > maxLength / 2;
         return text;
+    }
+
+    /// <summary>A vector's numbers as the JSON array SQL Server reads in CAST: [1,2,3], each number invariant and as
+    /// short as it can be while it still reads back as the same value.</summary>
+    private static string JsonArray<T>(ReadOnlySpan<T> values) where T : IFormattable
+    {
+        var text = new StringBuilder("[");
+        for (int i = 0; i < values.Length; i++)
+        {
+            if (i > 0)
+            {
+                text.Append(',');
+            }
+
+            text.Append(values[i].ToString(null, CultureInfo.InvariantCulture));
+        }
+
+        return text.Append(']').ToString();
     }
 
     /// <summary>Keeps a value inside its table cell: pipes escaped, line breaks shown as \n.</summary>
