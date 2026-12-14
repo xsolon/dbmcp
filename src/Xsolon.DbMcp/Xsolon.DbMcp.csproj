@@ -52,7 +52,7 @@
     <PackageReference Include="Microsoft.Data.SqlClient" Version="8.0.0" />
     <!-- SqlClient 8.0.0 asks for 10.0.15, which has a high severity advisory (GHSA-jhxf-6qff-p2jg). Remove this line
          when a SqlClient release asks for 10.0.16 or later. -->
-    <PackageReference Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
+    <PackageReference Include="Microsoft.Bcl.Cryptography" Version="11.0.1" />
   </ItemGroup>
 
 </Project>
