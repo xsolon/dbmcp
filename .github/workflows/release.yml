@@ -1,0 +1,153 @@
+name: release
+
+# Pushing a tag v<major>.<minor>.<patch> releases that version to nuget.org and as a GitHub Release. CONTRIBUTING.md,
+# under Releasing, has the steps and the one-time setup on nuget.org and GitHub.
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+
+# Each job asks for what it needs. Only publish gets an OIDC token.
+permissions: {}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      # Actions are pinned to a commit, so a moved tag can't change what runs. Dependabot moves the pins.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # main's history, to check that the tag is on it
+      - id: check
+        name: Check the tag against the csproj, CHANGELOG.md and main
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=$(grep -oP '(?<=<Version>)[^<]+(?=</Version>)' src/Xsolon.DbMcp/Xsolon.DbMcp.csproj || true)
+          if [ "$TAG" != "v$version" ]; then
+            echo "::error::The tag is $TAG, but src/Xsolon.DbMcp/Xsolon.DbMcp.csproj has <Version>$version</Version>. Tag v<Version>."
+            exit 1
+          fi
+          if ! grep -qE "^## \[${version//./\\.}\] - [0-9]{4}-[0-9]{2}-[0-9]{2}\$" CHANGELOG.md; then
+            echo "::error::CHANGELOG.md has no entry headed '## [$version] - <yyyy-mm-dd>'."
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "::error::$TAG points at a commit that isn't on main. Merge first, then tag main."
+            exit 1
+          fi
+          # The release notes are the version's CHANGELOG.md section, without its heading.
+          awk -v heading="## [$version] - " '
+            index($0, heading) == 1 { found = 1; next }
+            found && /^## / { exit }
+            found { print }
+          ' CHANGELOG.md > release-notes.md
+          if ! grep -q '[^[:space:]]' release-notes.md; then
+            echo "::error::The CHANGELOG.md entry for $version is empty."
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-notes
+          path: release-notes.md
+          if-no-files-found: error
+
+  # The same build and tests as ci.yml.
+  test:
+    needs: check
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.x
+      - run: dotnet build src/Xsolon.DbMcp -c Release
+      - run: dotnet test tests/Xsolon.DbMcp.Tests -c Release
+      # Linux runners run Linux containers; on Windows the database tests skip and the stdio smoke tests run.
+      - if: runner.os == 'Linux'
+        run: docker compose up -d --wait
+      - run: dotnet test tests/Xsolon.DbMcp.IntegrationTests -c Release
+        env:
+          DBMCP_TEST_POSTGRES: ${{ runner.os == 'Linux' && 'Host=127.0.0.1;Port=55432;Database=dbmcp_test;Username=dbmcp_test;Password=Dbmcp-test-only-1' || '' }} # gitleaks:allow
+          DBMCP_TEST_SQLSERVER: ${{ runner.os == 'Linux' && 'Server=127.0.0.1,51433;User ID=sa;Password=Dbmcp-test-only-1;TrustServerCertificate=true' || '' }} # gitleaks:allow
+      # The one pack, on Linux, from the build the tests ran.
+      - if: runner.os == 'Linux'
+        run: dotnet pack src/Xsolon.DbMcp -c Release --no-build
+      - if: runner.os == 'Linux'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package
+          path: artifacts/Xsolon.DbMcp.${{ needs.check.outputs.version }}.nupkg
+          if-no-files-found: error
+
+  publish:
+    needs: [check, test]
+    runs-on: ubuntu-latest
+    # Protection rules on the environment, such as a required reviewer, hold this job until they pass. The nuget.org
+    # Trusted Publishing policy names the environment, so no other job can get an API key.
+    environment: nuget
+    permissions:
+      id-token: write # the OIDC token that nuget.org exchanges for an API key, and that signs the attestation
+      attestations: write # stores the attestation
+    env:
+      PACKAGE: artifacts/Xsolon.DbMcp.${{ needs.check.outputs.version }}.nupkg
+    steps:
+      - name: Check the nuget.org user
+        env:
+          NUGET_USER: ${{ vars.NUGET_USER }}
+        run: |
+          if [ -z "$NUGET_USER" ]; then
+            echo "::error::Set the repository variable NUGET_USER to the nuget.org user who created the Trusted Publishing policy."
+            exit 1
+          fi
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package
+          path: artifacts
+      # Build provenance for the package: `gh attestation verify <nupkg> --repo xsolon/dbmcp` checks it.
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ env.PACKAGE }}
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.x
+      # Trusted Publishing: an API key that lasts an hour, for this run only. The repo stores no key.
+      - id: login
+        uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1.2.0
+        with:
+          user: ${{ vars.NUGET_USER }}
+      - name: Push to nuget.org
+        env:
+          NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
+        run: dotnet nuget push "$PACKAGE" --api-key "$NUGET_API_KEY" --source https://api.nuget.org/v3/index.json
+
+  release:
+    needs: [check, publish]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # creates the release and attaches the package
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: release
+          merge-multiple: true
+      - name: Create the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: >-
+          gh release create "$TAG" "release/Xsolon.DbMcp.$VERSION.nupkg"
+          --repo "$GITHUB_REPOSITORY" --verify-tag --title "dbmcp $VERSION" --notes-file release/release-notes.md

@@ -19,6 +19,8 @@
   <ItemGroup>
     <!-- The sample settings files, for ExamplesTests. -->
     <None Include="..\..\examples\*.jsonc" LinkBase="examples" CopyToOutputDirectory="PreserveNewest" />
+    <!-- The package's MCP server description, for ServerJsonTests. -->
+    <None Include="..\..\src\Xsolon.DbMcp\.mcp\server.json" LinkBase="mcp" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

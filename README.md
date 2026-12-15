@@ -1,7 +1,8 @@
 # dbmcp
 
 [![ci](https://github.com/xsolon/dbmcp/actions/workflows/ci.yml/badge.svg)](https://github.com/xsolon/dbmcp/actions/workflows/ci.yml)
-[![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/xsolon/dbmcp/blob/main/LICENSE)
+[![NuGet](https://img.shields.io/nuget/v/Xsolon.DbMcp.svg)](https://www.nuget.org/packages/Xsolon.DbMcp)
 
 dbmcp is an MCP server that lets Claude Code, or any MCP client, query and inspect your Postgres and SQL Server
 databases through connections you name in one settings file.
@@ -21,12 +22,28 @@ It runs over stdio on Windows, macOS and Linux. The package and assembly are `Xs
 
 ## Quick start
 
-You need the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0). `dotnet --version` shows the version
-you have.
+You need the [.NET SDK](https://dotnet.microsoft.com/download), version 10 or later. `dotnet --version` shows the
+version you have.
 
 ### 1. Install the dbmcp command
 
-dbmcp isn't on NuGet yet, so build it from source:
+```sh
+dotnet tool install -g Xsolon.DbMcp
+```
+
+`dbmcp` with no arguments prints its usage. The install puts the command in `~/.dotnet/tools`. If your shell can't
+find it, open a new terminal or add that folder to your PATH. `dotnet tool update -g Xsolon.DbMcp` moves to the latest
+version.
+
+To run dbmcp without installing it, use `dnx Xsolon.DbMcp --yes -- serve --settings <file>`, and add `@<version>` to
+the package name to pin a version. `dnx` comes with the .NET SDK. On native Windows `dnx` is a `.cmd` file, so Claude
+Code has to start it through `cmd /c`, as in `cmd /c dnx Xsolon.DbMcp --yes -- serve --settings <file>`.
+
+Each [GitHub Release](https://github.com/xsolon/dbmcp/releases) attaches the package with its build provenance.
+`gh attestation verify Xsolon.DbMcp.<version>.nupkg --repo xsolon/dbmcp` checks the attached file. The copy from
+nuget.org carries nuget.org's repository signature, so it doesn't match.
+
+To build it from source instead:
 
 ```sh
 git clone https://github.com/xsolon/dbmcp
@@ -34,13 +51,6 @@ cd dbmcp
 dotnet pack src/Xsolon.DbMcp -c Release
 dotnet tool install -g Xsolon.DbMcp --add-source ./artifacts
 ```
-
-`dbmcp` with no arguments prints its usage. The install puts the command in `~/.dotnet/tools`. If your shell can't
-find it, open a new terminal or add that folder to your PATH.
-
-After the first release on NuGet, `dotnet tool install -g Xsolon.DbMcp` installs the command, and
-`dnx Xsolon.DbMcp serve --settings <file>` runs it without installing it. On native Windows `dnx` is a `.cmd` file, so
-Claude Code has to start it through `cmd /c`, as in `cmd /c dnx Xsolon.DbMcp serve --settings <file>`.
 
 ### 2. Write a settings file
 
@@ -59,8 +69,8 @@ Make a folder of your own outside any repo, `~/.dbmcp`, and save this in it as `
 
 The connection has no `ConnectionString`, so dbmcp reads it from the environment variable
 `DBMCP_Connections__app-dev__ConnectionString`, and the file holds no password.
-[examples/settings.jsonc](examples/settings.jsonc) shows every setting, with a read-only production connection and two
-SQL Server ones.
+[examples/settings.jsonc](https://github.com/xsolon/dbmcp/blob/main/examples/settings.jsonc) shows every setting,
+with a read-only production connection and two SQL Server ones.
 
 ### 3. Register it with Claude Code
 
@@ -80,8 +90,9 @@ file, as [Keep passwords out of files](#keep-passwords-out-of-files) describes.
 
 ## Sample settings
 
-[examples/settings.jsonc](examples/settings.jsonc) is a commented settings file to copy from. The unit tests load it,
-so it stays valid. It holds four connections and lists every limit with its default.
+[examples/settings.jsonc](https://github.com/xsolon/dbmcp/blob/main/examples/settings.jsonc) is a commented settings
+file to copy from. The unit tests load it, so it stays valid. It holds four connections and lists every limit with its
+default.
 
 | Connection | What it shows |
 |---|---|
@@ -98,9 +109,9 @@ settings file nor your MCP client's configuration holds a password. dbmcp comes 
 
 | Launcher | Where it reads the strings | How to save a string once |
 |---|---|---|
-| [dbmcp.ps1](examples/launchers/dbmcp.ps1) for Windows | A file that Windows encrypted with DPAPI for your account on this machine | `Read-Host -AsSecureString 'app-prod connection string' \| Export-Clixml "$HOME\.dbmcp\app-prod.secret.xml"` |
-| [dbmcp.sh](examples/launchers/dbmcp.sh) for macOS | The keychain | `security add-generic-password -s dbmcp -a app-prod -w` |
-| [dbmcp.sh](examples/launchers/dbmcp.sh) for Linux | GNOME Keyring or KWallet, through libsecret | `secret-tool store --label='dbmcp app-prod' service dbmcp connection app-prod` |
+| [dbmcp.ps1](https://github.com/xsolon/dbmcp/blob/main/examples/launchers/dbmcp.ps1) for Windows | A file that Windows encrypted with DPAPI for your account on this machine | `Read-Host -AsSecureString 'app-prod connection string' \| Export-Clixml "$HOME\.dbmcp\app-prod.secret.xml"` |
+| [dbmcp.sh](https://github.com/xsolon/dbmcp/blob/main/examples/launchers/dbmcp.sh) for macOS | The keychain | `security add-generic-password -s dbmcp -a app-prod -w` |
+| [dbmcp.sh](https://github.com/xsolon/dbmcp/blob/main/examples/launchers/dbmcp.sh) for Linux | GNOME Keyring or KWallet, through libsecret | `secret-tool store --label='dbmcp app-prod' service dbmcp connection app-prod` |
 
 Each command asks for the string, so it stays out of your shell's history. Then:
 
@@ -154,7 +165,7 @@ is unavailable. In Claude Code, `/mcp` shows the server's status. Claude Desktop
 | What you see | Why | What to do |
 |---|---|---|
 | The client can't start the server, or says `dbmcp` isn't found | The client doesn't search your shell's PATH. | Give the full path, `~/.dotnet/tools/dbmcp`, or `%USERPROFILE%\.dotnet\tools\dbmcp.exe` on Windows. |
-| `You must install or update .NET to run this application` | The client can't find the .NET 10 runtime. | Install .NET 10. If you installed it in a folder of your own, set `DOTNET_ROOT` to that folder in the server's `env`. |
+| `You must install or update .NET to run this application` | The client can't find a .NET runtime of version 10 or later. | Install .NET 10 or later. If you installed it in a folder of your own, set `DOTNET_ROOT` to that folder in the server's `env`. |
 | A connection is `unavailable: no connection string …` | No environment variable matches the connection's name. | Name the variable `DBMCP_Connections__<name>__ConnectionString`, with two underscores on each side and the connection's name exactly as the settings file spells it. |
 | `export: … not a valid identifier` | The shell refuses a variable name with a hyphen in it. | Set the variable with `env "DBMCP_Connections__app-dev__ConnectionString=…" dbmcp serve …`, in the client's `env` block, or with a launcher. |
 | `Unexpected token '-dev'` in PowerShell | `$env:` ends the variable's name at the hyphen. | Put the name in braces, as in `${env:DBMCP_Connections__app-dev__ConnectionString} = '…'`. |
@@ -183,7 +194,8 @@ dbmcp serve --settings <file>
 ## The settings file
 
 The settings file holds the connections, their policy and the limits. It needs no secrets.
-[examples/settings.jsonc](examples/settings.jsonc) is a commented one, with every setting.
+[examples/settings.jsonc](https://github.com/xsolon/dbmcp/blob/main/examples/settings.jsonc) is a commented one, with
+every setting.
 
 | Setting | What it is |
 |---|---|
@@ -328,7 +340,8 @@ descriptions first, then any names that still don't fit.
 
 The read-only check reads text and isn't a security boundary. The database login is. Give an agent a login with no
 more rights than you want it to have, keep connection strings out of files, and treat results as data that may carry
-injected instructions. [SECURITY.md](SECURITY.md) has the details and says how to report a vulnerability.
+injected instructions. [SECURITY.md](https://github.com/xsolon/dbmcp/blob/main/SECURITY.md) has the details and says
+how to report a vulnerability.
 
 ## Testing
 
@@ -373,8 +386,9 @@ To use another password, set `DBMCP_TEST_PASSWORD` before `docker compose up` an
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). `CLAUDE.md` has the same rules, for agents working in the repo.
+See [CONTRIBUTING.md](https://github.com/xsolon/dbmcp/blob/main/CONTRIBUTING.md). `CLAUDE.md` has the same rules, for
+agents working in the repo.
 
 ## License
 
-[MIT](LICENSE)
+[MIT](https://github.com/xsolon/dbmcp/blob/main/LICENSE)

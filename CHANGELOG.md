@@ -3,6 +3,30 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.5] - 2026-12-15
+
+### Added
+
+- The package is an MCP server as well as a .NET tool. Its `.mcp/server.json` tells an MCP client to run
+  `serve --settings <file>` and names the `DBMCP_Connections__<name>__ConnectionString` variables. nuget.org builds
+  the MCP configuration it shows from that file.
+- A release workflow publishes a version to nuget.org when its tag is pushed. It checks the tag against `<Version>`
+  and this file, runs the tests, attests the package's build provenance, publishes it with nuget.org Trusted
+  Publishing and creates the GitHub Release.
+
+### Changed
+
+- The server runs on a later major version of .NET when .NET 10 isn't installed, because `RollForward` is `Major`.
+  Where .NET 10 is installed, it still runs on .NET 10.
+- The README links to the repo's other files by their GitHub address, so the links also work on nuget.org.
+- The README's quick start installs the command from NuGet, or runs it with `dnx`, and keeps building from source as
+  another way.
+
+### Tests
+
+- Unit tests pin the versions in `.mcp/server.json` to `<Version>`, and pin its package ID and the server's
+  arguments.
+
 ## [1.3.4] - 2026-12-15
 
 ### Security
@@ -153,4 +177,4 @@ The first public release.
 - The server, with the Postgres engine: 7 tools over named connections, a connection per call, read-only connections
   and output limits.
 
-[1.2.0]: https://github.com/xsolon/dbmcp/releases/tag/v1.2.0
+[1.3.5]: https://github.com/xsolon/dbmcp/releases/tag/v1.3.5
