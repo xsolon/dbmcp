@@ -15,6 +15,8 @@ internal sealed class SettingsException : Exception
 }
 
 /// <summary>One connection, as the settings file and the environment define it.</summary>
+/// <param name="Databases">The databases the connection may reach, as the settings file lists them, or null when it
+/// may reach any its login can. Only the file sets it. The registry checks the names against the engine.</param>
 /// <param name="Problem">Why the connection is unavailable, or null when it is usable.</param>
 internal sealed record ConnectionSettings(
     string Name,
@@ -22,6 +24,7 @@ internal sealed record ConnectionSettings(
     string? ConnectionString,
     bool ReadOnly,
     string Description,
+    IReadOnlyList<string>? Databases,
     string? Problem)
 {
     public bool IsAvailable => Problem is null;
@@ -195,6 +198,7 @@ internal sealed partial class DbMcpSettings
             string? connectionString = null;
             string description = "";
             bool readOnly = false;
+            IReadOnlyList<string>? databases = null;
 
             if (entry.Value.ValueKind != JsonValueKind.Object)
             {
@@ -226,6 +230,9 @@ internal sealed partial class DbMcpSettings
                                 problems.Add("ReadOnly must be true or false");
                             }
 
+                            break;
+                        case "databases":
+                            databases = ReadDatabases(setting.Value, problems);
                             break;
                         default:
                             problems.Add($"unknown setting '{setting.Name}'");
@@ -269,10 +276,50 @@ internal sealed partial class DbMcpSettings
                 connectionString,
                 readOnly,
                 description,
+                databases,
                 problems.Count == 0 ? null : string.Join("; ", problems)));
         }
 
         return result;
+    }
+
+    /// <summary>
+    /// The Databases list, of one name or more, each a non-empty string, trimmed as a call's database argument is. A
+    /// list the server can't read makes the connection unavailable, because it must not quietly mean "any database".
+    /// Whether two names are one database depends on the engine, so the registry checks for that.
+    /// </summary>
+    private static List<string>? ReadDatabases(JsonElement value, List<string> problems)
+    {
+        if (value.ValueKind != JsonValueKind.Array)
+        {
+            problems.Add("Databases must be a JSON array of database names");
+            return null;
+        }
+
+        var names = new List<string>();
+        int entry = 0;
+        bool bad = false;
+        foreach (JsonElement item in value.EnumerateArray())
+        {
+            entry++;
+            string? name = item.ValueKind == JsonValueKind.String ? item.GetString() : null;
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                problems.Add($"Databases entry {entry} must be a non-empty string");
+                bad = true;
+                continue;
+            }
+
+            names.Add(name.Trim());
+        }
+
+        if (entry == 0)
+        {
+            problems.Add("Databases must name at least one database");
+            return null;
+        }
+
+        return bad ? null : names;
     }
 
     private static string? ReadString(JsonProperty setting, List<string> problems)

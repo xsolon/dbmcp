@@ -16,9 +16,9 @@ namespace Xsolon.DbMcp.Tools;
 
 /// <summary>
 /// What each tool does, apart from the MCP plumbing in <see cref="DatabaseTools"/>. Every call runs the same way:
-/// the read check where it applies (before anything is opened), then a turn at the gate, the database check, one new
-/// connection for the work, and a close. Errors come back as <see cref="McpException"/>s whose message says what
-/// happened and what to do.
+/// the settings' list of databases and the read check where they apply (before anything is opened), then a turn at
+/// the gate, the database check, one new connection for the work, and a close. Errors come back as
+/// <see cref="McpException"/>s whose message says what happened and what to do.
 /// </summary>
 internal sealed class ToolRunner
 {
@@ -59,11 +59,12 @@ internal sealed class ToolRunner
             c.Target?.Server ?? "",
             c.Target is null ? "" : c.Target.Login ?? "(default)",
             c.Target is null ? "" : c.DefaultDatabase ?? "(none: pass database)",
+            c.Target is null ? "" : c.AllowedDatabases is null ? "any" : string.Join(", ", c.AllowedDatabases),
             c.ReadOnly ? "yes" : "no",
             c.Description,
             c.IsAvailable ? "ok" : "unavailable: " + c.Problem,
         }.Select(ResultFormatter.EscapeCell).ToArray()).ToList();
-        ResultFormatter.WriteTable(output, ["connection", "engine", "server", "login", "default database", "read-only", "description", "status"], rows, out _);
+        ResultFormatter.WriteTable(output, ["connection", "engine", "server", "login", "default database", "databases", "read-only", "description", "status"], rows, out _);
         return output.ToString();
     }
 
@@ -73,20 +74,34 @@ internal sealed class ToolRunner
         return await RunAsync(cx, null, Limits.CommandTimeoutSeconds, async (call, token) =>
         {
             IReadOnlyList<string> databases = await call.ReadDatabaseListAsync(fallback: null, token).ConfigureAwait(false);
+            if (cx.AllowedDatabases is { } listed)
+            {
+                List<string> absent = listed.Where(d => !databases.Contains(d, cx.Engine!.DatabaseNameComparer)).ToList();
+                if (databases.Count == 0)
+                {
+                    return $"Connection '{cx.Name}' reaches none of the databases its settings list, which are {ConnectionRegistry.Series(listed, "and")}.";
+                }
+
+                string unreached = absent.Count == 0 ? "" : $" It can't reach {ConnectionRegistry.Series(absent, "or")}.";
+                return $"Connection '{cx.Name}' reaches {Count(databases.Count, "database", "databases")} of the {listed.Count} its settings list.{Own(cx)}{unreached}\n" +
+                       string.Join("\n", databases.Select(d => "- " + d));
+            }
+
             if (databases.Count == 0)
             {
                 return $"Connection '{cx.Name}' reaches no database its login may connect to.";
             }
 
-            string own = cx.DefaultDatabase is null ? "" : $" Its own database is {cx.DefaultDatabase}.";
-            return $"Connection '{cx.Name}' reaches {Count(databases.Count, "database", "databases")}.{own}\n" +
+            return $"Connection '{cx.Name}' reaches {Count(databases.Count, "database", "databases")}.{Own(cx)}\n" +
                    string.Join("\n", databases.Select(d => "- " + d));
         }, cancellationToken).ConfigureAwait(false);
     }
 
+    private static string Own(RegisteredConnection cx) => cx.DefaultDatabase is null ? "" : $" Its own database is {cx.DefaultDatabase}.";
+
     public async Task<string> ExecuteQueryAsync(string connection, string query, string? database, int? maxRows, int? maxCellLength, int? timeoutSeconds, CancellationToken cancellationToken)
     {
-        RegisteredConnection cx = _registry.Get(connection);
+        RegisteredConnection cx = ConnectionFor(connection, database);
         RequireText(query, "query");
         RefuseOnEveryConnection(cx, query, forExplainAnalyze: false);
         string sent = query;
@@ -119,13 +134,13 @@ internal sealed class ToolRunner
 
     public async Task<string> ListSchemasAsync(string connection, string? database, CancellationToken cancellationToken)
     {
-        RegisteredConnection cx = _registry.Get(connection);
+        RegisteredConnection cx = ConnectionFor(connection, database);
         return await RunListingAsync(cx, database, cx.Engine!.ListSchemas(), "schema", "schemas", cancellationToken).ConfigureAwait(false);
     }
 
     public async Task<string> ListObjectsAsync(string connection, string? database, string? schema, string? kind, string? nameLike, CancellationToken cancellationToken)
     {
-        RegisteredConnection cx = _registry.Get(connection);
+        RegisteredConnection cx = ConnectionFor(connection, database);
         string? normalizedKind = string.IsNullOrWhiteSpace(kind) ? null : kind.Trim().ToLowerInvariant();
         if (normalizedKind is not null && !Kinds.Contains(normalizedKind))
         {
@@ -138,7 +153,7 @@ internal sealed class ToolRunner
 
     public async Task<string> DescribeObjectAsync(string connection, string objectName, string? database, CancellationToken cancellationToken)
     {
-        RegisteredConnection cx = _registry.Get(connection);
+        RegisteredConnection cx = ConnectionFor(connection, database);
         ObjectName name = ObjectName.Parse(objectName);
         ExecuteOptions options = Options(Limits.MaxRowsCeiling, null, null);
         return await RunAsync(cx, database, options.TimeoutSeconds, async (call, token) =>
@@ -151,7 +166,7 @@ internal sealed class ToolRunner
 
     public async Task<string> ExplainQueryAsync(string connection, string query, string? database, bool? analyze, CancellationToken cancellationToken)
     {
-        RegisteredConnection cx = _registry.Get(connection);
+        RegisteredConnection cx = ConnectionFor(connection, database);
         RequireText(query, "query");
         Classification classification = StatementClassifier.Classify(query, cx.Engine!.Dialect);
         if (classification.IsEmpty)
@@ -305,6 +320,49 @@ internal sealed class ToolRunner
         Math.Clamp(maxCellLength ?? Limits.MaxCellLength, 1, Limits.MaxOutputChars),
         Math.Clamp(timeoutSeconds ?? Limits.CommandTimeoutSeconds, 1, Limits.CommandTimeoutCeilingSeconds));
 
+    /// <summary>
+    /// The connection, once its settings let it reach the database the call names. A connection whose settings list
+    /// databases refuses any other, and refuses a call without one when its string names none, before anything is
+    /// opened.
+    /// </summary>
+    private RegisteredConnection ConnectionFor(string connection, string? database)
+    {
+        RegisteredConnection cx = _registry.Get(connection);
+        RefuseUnlistedDatabase(cx, database);
+        return cx;
+    }
+
+    /// <summary>Throws when the settings don't let the connection reach this database, or, given none, when the
+    /// connection has no database of its own and the provider would choose one.</summary>
+    private static void RefuseUnlistedDatabase(RegisteredConnection cx, string? database)
+    {
+        if (cx.AllowedDatabases is not { } listed)
+        {
+            return;
+        }
+
+        string? wanted = Blank(database);
+        if (wanted is null)
+        {
+            if (cx.DefaultDatabase is null)
+            {
+                throw new McpException(NoOwnDatabase(cx, listed));
+            }
+
+            return;
+        }
+
+        if (!cx.Allows(wanted))
+        {
+            throw new McpException(
+                $"Refused, and nothing was sent. Connection '{cx.Name}' may reach only the databases its settings list, " +
+                $"and '{wanted}' isn't one of them. It may reach {ConnectionRegistry.Series(listed, "and")}.");
+        }
+    }
+
+    private static string NoOwnDatabase(RegisteredConnection cx, IReadOnlyList<string> databases) =>
+        $"connection '{cx.Name}' names no database of its own: pass database, one of: {(databases.Count == 0 ? "(none)" : string.Join(", ", databases))}.";
+
     internal static string Refusal(RegisteredConnection cx, string? database, string why) =>
         $"Refused, and nothing was sent: connection '{cx.Name}'{(string.IsNullOrWhiteSpace(database) ? "" : $" (database {database.Trim()})")} " +
         $"is read-only by its settings, and {why}. {StatementClassifier.ReadRule(cx.Engine!.Dialect)} " +
@@ -354,6 +412,10 @@ internal sealed class ToolRunner
 
         public async Task<DbConnection> OpenAsync(string? database, CancellationToken cancellationToken)
         {
+            // The last guard, whatever chose the database. A connection whose settings list databases never opens one
+            // off the list, nor lets the provider choose (the login's default database on SQL Server, the one named
+            // after the user on Postgres).
+            RefuseUnlistedDatabase(Connection, Blank(database) ?? Connection.DefaultDatabase);
             string connectionString = Engine.BuildConnectionString(Connection.ConnectionString!, database, Connection.ReadOnly, Limits);
             string target = database is null ? Connection.Display : $"{Connection.Display}, database {database}";
             return await _runner._gate.OpenAsync(Engine, connectionString, target, _state, cancellationToken).ConfigureAwait(false);
@@ -361,11 +423,14 @@ internal sealed class ToolRunner
 
         /// <summary>
         /// Reads the list of databases afresh and caches it. It is read through the connection's own database; when
-        /// that can't be opened (a restore, say) and the call names another, through that one instead.
+        /// that can't be opened (a restore, say) and the call names another, through that one instead. A connection
+        /// whose settings list databases keeps only the listed ones, and reads the list through a listed database.
         /// </summary>
         public async Task<IReadOnlyList<string>> ReadDatabaseListAsync(string? fallback, CancellationToken cancellationToken)
         {
-            string? via = Engine.DatabaseForListing(Connection.ConnectionString!);
+            string? via = Connection.AllowedDatabases is { } listed
+                ? Connection.DefaultDatabase ?? listed[0]
+                : Engine.DatabaseForListing(Connection.ConnectionString!);
             IReadOnlyList<string> list;
             try
             {
@@ -374,6 +439,11 @@ internal sealed class ToolRunner
             catch (ConnectFailedException) when (fallback is not null && !Engine.DatabaseNameComparer.Equals(fallback, via ?? ""))
             {
                 list = await ReadThroughAsync(fallback, cancellationToken).ConfigureAwait(false);
+            }
+
+            if (Connection.AllowedDatabases is not null)
+            {
+                list = list.Where(Connection.Allows).ToList();
             }
 
             Connection.Databases.Store(list);
@@ -397,7 +467,7 @@ internal sealed class ToolRunner
                 }
 
                 IReadOnlyList<string> all = await ReadDatabaseListAsync(null, cancellationToken).ConfigureAwait(false);
-                throw new McpException($"connection '{Connection.Name}' names no database of its own: pass database, one of: {Join(all)}.");
+                throw new McpException(NoOwnDatabase(Connection, all));
             }
 
             if (own is not null && Engine.DatabaseNameComparer.Equals(wanted, own))

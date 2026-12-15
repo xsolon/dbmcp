@@ -78,7 +78,7 @@ public class SplitPasswordTests
         Assert.StartsWith("part ", connection.Problem);
         Assert.True(call.IsError);
         Assert.Contains("connection 'db' is unavailable: part ", Text(call));
-        Assert.Contains($"| db | {engine} |  |  |  | no | the database | unavailable: part ", listed);
+        Assert.Contains($"| db | {engine} |  |  |  |  | no | the database | unavailable: part ", listed);
         AssertNoPartOfTheSecret(string.Join("\n", connection.Problem, registry.StartupSummary("1.0.0"), refused.Message, Text(call), listed));
     }
 

@@ -23,6 +23,10 @@ planted in text it read.
 - **The database login is the boundary.** Every connection runs with its login's own rights, production included.
   Give an agent a login with no more rights than you want it to have. On production, use a read-only role or login,
   and where you can, one that sees only the data it needs.
+- **`Databases` narrows what one connection reaches, but doesn't make a login safe.** The server opens only the
+  databases a connection's `Databases` lists. A query's own text can still reach another database the login may open,
+  on SQL Server with a three-part name or `USE`, and on Postgres through an extension such as `dblink`. Where dev and
+  production share a login, a separate login for each is still the fix.
 - **Keep connection strings out of files.** Leave `ConnectionString` out of the settings file, and set
   `DBMCP_Connections__<name>__ConnectionString` from a secret store when the server starts. A client's `-e` option or
   `env` block writes the string, password included, to that client's configuration file.
@@ -35,6 +39,7 @@ planted in text it read.
 These are in scope:
 
 - a way past the read-only check that the README doesn't already describe;
+- a way for a call to open a database that its connection's `Databases` leaves out;
 - a password or connection string that reaches the agent or a log;
 - SQL built from an argument other than `query`;
 - anything that writes to stdout outside the protocol.

@@ -39,9 +39,9 @@ public sealed class SqlServerToolTests
         string text = _db.Runner.ListConnections();
 
         Assert.Contains($"| ss | sqlserver |", text);
-        Assert.Contains($"| {_db.Database} | no | test database | ok |", text);
-        Assert.Contains($"| {_db.Database} | yes | test database, read-only | ok |", text);
-        Assert.Contains("| (none: pass database) | no | the test server, no database | ok |", text);
+        Assert.Contains($"| {_db.Database} | any | no | test database | ok |", text);
+        Assert.Contains($"| {_db.Database} | any | yes | test database, read-only | ok |", text);
+        Assert.Contains("| (none: pass database) | any | no | the test server, no database | ok |", text);
         Assert.DoesNotContain("Password", text, StringComparison.OrdinalIgnoreCase);
     }
 
@@ -334,6 +334,84 @@ public sealed class SqlServerToolTests
 
         Assert.Contains("reaches no database named 'no_such_database_here'", ex.Message);
     }
+
+    /// <summary>
+    /// Connections whose settings list databases, on the test login: <c>ss-two</c> lists the run's database, the
+    /// second one in capitals, and one the server lacks; <c>ss-one</c> lists the run's database only;
+    /// <c>ss-server-two</c> names no database in its string and lists both; <c>ss-one-wrong</c> is the reader login
+    /// with a password the server refuses, so a call that connects fails its login. The reader login has CHECK_POLICY
+    /// OFF, so the failed logins lock nothing out.
+    /// </summary>
+    private ToolRunner RunnerWithLists()
+    {
+        string main = new SqlConnectionStringBuilder(SqlServerFixture.ConnectionString) { InitialCatalog = _db.Database, ApplicationName = _db.ApplicationName }.ConnectionString;
+        string server = new SqlConnectionStringBuilder(SqlServerFixture.ConnectionString) { ApplicationName = _db.ApplicationName }.ConnectionString;
+        string wrong = new SqlConnectionStringBuilder(SqlServerFixture.ConnectionString)
+        {
+            UserID = _db.Reader,
+            Password = "Wrong-password-1",
+            InitialCatalog = _db.Database,
+            ApplicationName = _db.ApplicationName,
+        }.ConnectionString;
+        string json = JsonSerializer.Serialize(new Dictionary<string, object>
+        {
+            ["Connections"] = new Dictionary<string, object>
+            {
+                ["ss-two"] = new { Engine = "sqlserver", ConnectionString = main, Databases = new[] { _db.Database, _db.Other.ToUpperInvariant(), _db.Database + "_absent" } },
+                ["ss-one"] = new { Engine = "sqlserver", ConnectionString = main, Databases = new[] { _db.Database } },
+                ["ss-server-two"] = new { Engine = "sqlserver", ConnectionString = server, Databases = new[] { _db.Other, _db.Database } },
+                ["ss-one-wrong"] = new { Engine = "sqlserver", ConnectionString = wrong, Databases = new[] { _db.Database } },
+            },
+        });
+        return new ToolRunner(new ConnectionRegistry(DbMcpSettings.Parse(json, _ => null), [new SqlServerEngine()]), new ConnectionGate());
+    }
+
+    [SqlServerFact]
+    public async Task A_listed_second_database_is_reachable_and_list_databases_shows_only_listed_ones()
+    {
+        ToolRunner runner = RunnerWithLists();
+
+        string other = await runner.ExecuteQueryAsync("ss-two", "SELECT DB_NAME() AS db", _db.Other, null, null, null, None);
+        string two = await runner.ListDatabasesAsync("ss-two", None);
+        string one = await runner.ListDatabasesAsync("ss-one", None);
+        string serverTwo = await runner.ListDatabasesAsync("ss-server-two", None);
+        McpException noDatabase = await Assert.ThrowsAsync<McpException>(() =>
+            runner.ExecuteQueryAsync("ss-server-two", "SELECT 1", null, null, null, null, None));
+
+        // The list names the second database in capitals: SQL Server compares database names without case.
+        Assert.Contains("| " + _db.Other + " |", other);
+        Assert.Equal(
+            $"Connection 'ss-two' reaches 2 databases of the 3 its settings list. Its own database is {_db.Database}. " +
+            $"It can't reach {_db.Database}_absent.\n- {_db.Database}\n- {_db.Other}",
+            two);
+        Assert.Equal($"Connection 'ss-one' reaches 1 database of the 1 its settings list. Its own database is {_db.Database}.\n- {_db.Database}", one);
+        Assert.Equal($"Connection 'ss-server-two' reaches 2 databases of the 2 its settings list.\n- {_db.Database}\n- {_db.Other}", serverTwo);
+        Assert.Equal($"connection 'ss-server-two' names no database of its own: pass database, one of: {_db.Other}, {_db.Database}.", noDatabase.Message);
+    }
+
+    [SqlServerFact]
+    public async Task An_unlisted_database_is_refused_before_connecting()
+    {
+        ToolRunner runner = RunnerWithLists();
+
+        McpException other = await Assert.ThrowsAsync<McpException>(() => RunOn(runner, "ss-one", "DROP TABLE IF EXISTS dbo.anything", _db.Other));
+        McpException master = await Assert.ThrowsAsync<McpException>(() => runner.ListSchemasAsync("ss-one", "master", None));
+        McpException refused = await Assert.ThrowsAsync<McpException>(() => RunOn(runner, "ss-one-wrong", "SELECT 1", _db.Other));
+        McpException login = await Assert.ThrowsAsync<McpException>(() => RunOn(runner, "ss-one-wrong", "SELECT 1", null));
+
+        Assert.Equal(
+            $"Refused, and nothing was sent. Connection 'ss-one' may reach only the databases its settings list, and '{_db.Other}' " +
+            $"isn't one of them. It may reach {_db.Database}.",
+            other.Message);
+        Assert.StartsWith("Refused, and nothing was sent. Connection 'ss-one' may reach only the databases its settings list, and 'master' isn't one of them.", master.Message);
+
+        // A call that connected would have failed its login, as the call to the listed database does.
+        Assert.StartsWith("Refused, and nothing was sent. Connection 'ss-one-wrong' may reach only", refused.Message);
+        Assert.Contains($"Msg {SqlServerEngine.LoginFailed},", login.Message);
+    }
+
+    private static Task<string> RunOn(ToolRunner runner, string connection, string query, string? database) =>
+        runner.ExecuteQueryAsync(connection, query, database, null, null, null, None);
 
     /// <summary>A refused password with another part after it is what an unquoted ';' in the password looks like, and
     /// the error says so. A quoted password, or one that is last, gets no hint. No error holds the password. The reader

@@ -62,16 +62,19 @@ public class SettingsTests
             {
                 "DBMCP_Connections__pg-dev__ConnectionString" => "Host=pg1",
                 "DBMCP_Connections__pg-prod__ReadOnly" => "false",
+                "DBMCP_Connections__pg-prod__Databases" => "[\"anything\"]",
+                "DBMCP_Connections__pg-prod__Databases__0" => "anything",
                 "DBMCP_Connections__pg-prod__ConnectionString" => "Host=elsewhere",
                 "DBMCP_Connections__ghost__ConnectionString" => "Host=ghost",
                 _ => null,
             };
         });
 
-        // One lookup: the connection the file gives no string. Never ReadOnly, never a name the file lacks, never
-        // a connection whose string the file already gives.
+        // One lookup: the connection the file gives no string. Never ReadOnly or Databases, never a name the file
+        // lacks, never a connection whose string the file already gives.
         Assert.Equal(["DBMCP_Connections__pg-dev__ConnectionString"], asked);
         Assert.True(settings.Connections.Single(c => c.Name == "pg-prod").ReadOnly);
+        Assert.Null(settings.Connections.Single(c => c.Name == "pg-prod").Databases);
         Assert.Equal("Host=prod;Username=ro_x", settings.Connections.Single(c => c.Name == "pg-prod").ConnectionString);
         Assert.DoesNotContain(settings.Connections, c => c.Name == "ghost");
     }
@@ -103,7 +106,7 @@ public class SettingsTests
     [InlineData("""{ "ConnectionString": "x" }""", "it names no Engine")]
     [InlineData("""{ "Engine": "postgres", "ConnectionString": "x", "ReadOnly": "true" }""", "ReadOnly must be true or false")]
     [InlineData("""{ "Engine": "postgres", "ConnectionString": "x", "ReadOnlyy": true }""", "unknown setting 'ReadOnlyy'")]
-    [InlineData("""{ "Engine": "postgres", "ConnectionString": "x", "Databases": ["a"] }""", "unknown setting 'Databases'")]
+    [InlineData("""{ "Engine": "postgres", "ConnectionString": "x", "Database": ["a"] }""", "unknown setting 'Database'")]
     [InlineData("""{ "Engine": 5, "ConnectionString": "x" }""", "Engine must be a string")]
     [InlineData("""[ "postgres" ]""", "its settings must be a JSON object")]
     public void A_bad_connection_is_unavailable_with_its_reason(string connection, string reason)

@@ -104,11 +104,11 @@ public sealed class StdioSmokeTests : IDisposable
 
         string text = Text(await client.CallToolAsync("list_connections"));
 
-        Assert.Contains("| pg-ro | postgres | dbmcp-smoke.invalid:5432 | ro_x | prod_app | yes |", text);
-        Assert.Contains("| needs-secret | postgres | dbmcp-smoke.invalid:5432 | dev_x | app | no |", text);
+        Assert.Contains("| pg-ro | postgres | dbmcp-smoke.invalid:5432 | ro_x | prod_app | any | yes |", text);
+        Assert.Contains("| needs-secret | postgres | dbmcp-smoke.invalid:5432 | dev_x | app | any | no |", text);
         Assert.Contains("| missing | postgres |", text);
         Assert.Contains("unavailable: no connection string", text);
-        Assert.Contains("| ss-ro | sqlserver | dbmcp-smoke.invalid | ro_x | prod | yes | pretend SQL production | ok |", text);
+        Assert.Contains("| ss-ro | sqlserver | dbmcp-smoke.invalid | ro_x | prod | any | yes | pretend SQL production | ok |", text);
         Assert.DoesNotContain("never-shown", text);
         Assert.DoesNotContain("ghost", text);
     }

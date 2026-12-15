@@ -15,6 +15,7 @@ internal sealed class RegisteredConnection
         EngineName = settings.Engine;
         Description = settings.Description;
         ReadOnly = settings.ReadOnly;
+        AllowedDatabases = settings.Databases;
         ConnectionString = problem is null ? settings.ConnectionString : null;
         Engine = problem is null ? engine : null;
         Target = problem is null ? target : null;
@@ -30,6 +31,10 @@ internal sealed class RegisteredConnection
 
     public bool ReadOnly { get; }
 
+    /// <summary>The databases the settings file lets this connection reach, or null when it may reach any its login
+    /// can. Its own database, when its string names one, is on the list.</summary>
+    public IReadOnlyList<string>? AllowedDatabases { get; }
+
     /// <summary>The configured string: from the settings file, or the environment. Never shown.</summary>
     public string? ConnectionString { get; }
 
@@ -44,6 +49,11 @@ internal sealed class RegisteredConnection
     public string? DefaultDatabase => Target?.Database;
 
     public DatabaseListCache Databases { get; }
+
+    /// <summary>Whether the settings let this connection reach the database, compared as the engine compares database
+    /// names. Any database, when the settings list none.</summary>
+    public bool Allows(string database) =>
+        AllowedDatabases is null || AllowedDatabases.Contains(database, Engine?.DatabaseNameComparer ?? StringComparer.Ordinal);
 
     /// <summary>"server as login", for messages.</summary>
     public string Display => Target is null
@@ -76,6 +86,11 @@ internal sealed class ConnectionRegistry
                 problem = $"this build of dbmcp has no {connection.Engine} engine";
             }
 
+            if (problem is null && engine is not null && connection.Databases is { } listed)
+            {
+                problem = ExplainRepeatedDatabase(engine, listed);
+            }
+
             if (problem is null && engine is not null)
             {
                 try
@@ -96,6 +111,17 @@ internal sealed class ConnectionRegistry
                     // Both providers keep a repeated keyword's last value. After a password with an unquoted ';' that
                     // value is the rest of the password, so the connection shows no server, login or database.
                     problem = repeated;
+                    target = null;
+                }
+
+                if (problem is null && target?.Database is string own && connection.Databases is { } allowed &&
+                    !allowed.Contains(own, engine.DatabaseNameComparer))
+                {
+                    // A call without a database works in the string's own, so a list without it would mean nothing.
+                    // The reason doesn't name that database. After a password with an unquoted ';', it can be the rest
+                    // of the password.
+                    problem = $"the database its connection string names isn't in Databases, which lists {Series(allowed, "and")}. " +
+                              "Add that database to Databases, or name a listed one in the string";
                     target = null;
                 }
             }
@@ -137,6 +163,33 @@ internal sealed class ConnectionRegistry
             return null;
         }
     }
+
+    /// <summary>A name the Databases list gives twice, as the engine compares database names, or null.</summary>
+    private static string? ExplainRepeatedDatabase(IDbEngine engine, IReadOnlyList<string> names)
+    {
+        for (int later = 1; later < names.Count; later++)
+        {
+            for (int earlier = 0; earlier < later; earlier++)
+            {
+                if (engine.DatabaseNameComparer.Equals(names[earlier], names[later]))
+                {
+                    return string.Equals(names[earlier], names[later], StringComparison.Ordinal)
+                        ? $"Databases names '{names[later]}' twice"
+                        : $"Databases names one database twice, as '{names[earlier]}' and '{names[later]}'";
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>Names for a sentence: "a", "a and b", "a, b and c".</summary>
+    internal static string Series(IReadOnlyList<string> names, string conjunction) => names.Count switch
+    {
+        0 => "",
+        1 => names[0],
+        _ => string.Join(", ", names.Take(names.Count - 1)) + $" {conjunction} " + names[^1],
+    };
 
     /// <summary>The usable connection with this name; otherwise an error that says what to do.</summary>
     public RegisteredConnection Get(string? name)
@@ -185,7 +238,7 @@ internal sealed class ConnectionRegistry
 /// <summary>
 /// A connection's list of databases, cached for five minutes. A database argument must be one this list holds: a miss
 /// refreshes it once, and a miss after that is rejected with the list, so a typo never opens a connection to a
-/// database that isn't there.
+/// database that isn't there. For a connection whose settings list databases, it holds only the listed ones.
 /// </summary>
 internal sealed class DatabaseListCache
 {

@@ -33,13 +33,16 @@ internal sealed class DatabaseTools
 
     [McpServerTool(Name = "list_connections", Title = "List database connections", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
     [Description(
-        "Lists this server's database connections: name, engine, server, login, default database, whether its settings " +
-        "mark it read-only, its description, and why it is unavailable if it is. Opens no connection.")]
+        "Lists this server's database connections: name, engine, server, login, default database, the databases its " +
+        "settings let it reach (any, or a list), whether its settings mark it read-only, its description, and why it is " +
+        "unavailable if it is. Opens no connection.")]
     public Task<CallToolResult> ListConnections() =>
         Run(() => Task.FromResult(_runner.ListConnections()));
 
     [McpServerTool(Name = "list_databases", Title = "List databases", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
-    [Description("Lists every database the connection's login can reach. Pass one of them as database to the other tools.")]
+    [Description(
+        "Lists every database the connection's login can reach. When the connection's settings list databases, it " +
+        "lists only those, and only the ones that exist. Pass one of them as database to the other tools.")]
     public Task<CallToolResult> ListDatabases(
         [Description(ConnectionParameter)] string connection,
         CancellationToken cancellationToken = default) =>

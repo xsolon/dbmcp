@@ -3,6 +3,26 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.0] - 2026-12-15
+
+### Added
+
+- A connection can list the databases it may reach, in a `Databases` array in the settings file. A `database`
+  argument outside the list is refused before anything connects, on every tool that takes one, and the refusal names
+  the databases the connection may reach. `list_databases` shows only the listed databases that exist, and
+  `list_connections` shows the list in a new `databases` column, or `any`. Names are exact and compare as the engine
+  compares them, exactly on Postgres and without case on SQL Server. A connection without `Databases` works as before.
+- A connection is unavailable when its `Databases` isn't an array, is empty, holds an entry that isn't a non-empty
+  string, names one database twice, or leaves out the database its connection string names.
+
+### Tests
+
+- Unit tests pin each settings error, the refusal on all five tools before anything is opened, `list_databases`
+  filtering, an own database off the list, the comparison on each engine, and the fallback that reads the list through
+  the database a call names.
+- Integration tests on both engines reach a listed second database, refuse an unlisted one before connecting, and
+  filter `list_databases`. The SQL Server tests make a second database, `dbmcp_it_<run>_other`, and drop it.
+
 ## [1.3.5] - 2026-12-15
 
 ### Added

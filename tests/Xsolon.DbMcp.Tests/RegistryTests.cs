@@ -82,7 +82,8 @@ public class RegistryTests
 
         string text = runner.ListConnections();
 
-        Assert.Contains("| pg1 | postgres | pg1.example | dev_x | app | no | pg1 for tests | ok |", text);
+        Assert.Contains("| connection | engine | server | login | default database | databases | read-only | description | status |", text);
+        Assert.Contains("| pg1 | postgres | pg1.example | dev_x | app | any | no | pg1 for tests | ok |", text);
         Assert.DoesNotContain("s3cret", text);
     }
 }

@@ -23,8 +23,8 @@ docker compose down -v
 
 The Postgres tests skip themselves without `DBMCP_TEST_POSTGRES`, and the SQL Server tests without
 `DBMCP_TEST_SQLSERVER`. README.md, under Testing, has both values for the compose databases. The smoke tests start the
-built server and need no database. The SQL Server tests work in a database of their own, `dbmcp_it_<run>`, and drop it
-at the end.
+built server and need no database. The SQL Server tests work in databases of their own, `dbmcp_it_<run>` and
+`dbmcp_it_<run>_other`, and drop them at the end.
 
 ## Rules
 
@@ -52,10 +52,13 @@ at the end.
 
 - **The login decides what a connection can write.** The login is the boundary. On production, use a read-only role
   or login.
-- **`ReadOnly` is the one policy rule in the server.** A read-only connection runs only what `StatementClassifier`
-  calls a read: one statement on Postgres, a batch on SQL Server. The server runs it in a transaction that it rolls
-  back, and Postgres sessions also start with `default_transaction_read_only`. The server refuses anything else before
-  it opens a connection. The check reads text and is not a boundary.
+- **`ReadOnly` and `Databases` are the server's two policy rules.** A read-only connection runs only what
+  `StatementClassifier` calls a read: one statement on Postgres, a batch on SQL Server. The server runs it in a
+  transaction that it rolls back, and Postgres sessions also start with `default_transaction_read_only`. The server
+  refuses anything else before it opens a connection. The check reads text and is not a boundary.
+- **`Databases` limits the database a call opens, not what its SQL names.** A `database` argument off the list is
+  refused before anything connects, and `Call.OpenAsync` checks again before it opens. Names compare with the engine's
+  `DatabaseNameComparer`. A three-part name on SQL Server, or `dblink` on Postgres, still reaches other databases.
 - **`StatementClassifier.Refusal` refuses `SET PARSEONLY` on every SQL Server connection.** A later
   `SET PARSEONLY OFF` in the same batch makes the statements between them run, and a "parse-only" check has created a
   table that way. Never loosen it without re-running the integration test that pins it.

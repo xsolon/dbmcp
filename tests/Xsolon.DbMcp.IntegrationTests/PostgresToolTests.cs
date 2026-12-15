@@ -240,6 +240,79 @@ public sealed class PostgresToolTests
         Assert.Contains("| " + _db.Database + " |", own);
     }
 
+    /// <summary>
+    /// Connections whose settings list databases, on the test role. The role may also connect to <c>postgres</c>, the
+    /// server's own database, which stands in for another environment on the same server and login. <c>pg-two</c>
+    /// lists the test database, postgres and one the server lacks; <c>pg-one</c> lists the test database only;
+    /// <c>pg-one-wrong</c> is the reader role with a password the server refuses, so a call that connects fails its
+    /// login. It lists <c>Postgres</c>, which on Postgres is another name than postgres.
+    /// </summary>
+    private ToolRunner RunnerWithLists()
+    {
+        string main = new NpgsqlConnectionStringBuilder(PostgresFixture.ConnectionString) { ApplicationName = _db.ApplicationName }.ConnectionString;
+        string wrong = new NpgsqlConnectionStringBuilder(PostgresFixture.ConnectionString)
+        {
+            Username = _db.Reader,
+            Password = "Wrong-password-1",
+            ApplicationName = _db.ApplicationName,
+        }.ConnectionString;
+        string json = JsonSerializer.Serialize(new Dictionary<string, object>
+        {
+            ["Connections"] = new Dictionary<string, object>
+            {
+                ["pg-two"] = new { Engine = "postgres", ConnectionString = main, Databases = new[] { _db.Database, "postgres", S + "_absent" } },
+                ["pg-one"] = new { Engine = "postgres", ConnectionString = main, Databases = new[] { _db.Database } },
+                ["pg-one-wrong"] = new { Engine = "postgres", ConnectionString = wrong, Databases = new[] { _db.Database, "Postgres" } },
+            },
+        });
+        return new ToolRunner(new ConnectionRegistry(DbMcpSettings.Parse(json, _ => null), [new PostgresEngine()]), new ConnectionGate());
+    }
+
+    [PostgresFact]
+    public async Task A_listed_second_database_is_reachable_and_list_databases_shows_only_listed_ones()
+    {
+        ToolRunner runner = RunnerWithLists();
+
+        string other = await runner.ExecuteQueryAsync("pg-two", "SELECT current_database() AS db", "postgres", null, null, null, None);
+        string two = await runner.ListDatabasesAsync("pg-two", None);
+        string one = await runner.ListDatabasesAsync("pg-one", None);
+
+        Assert.Contains("| postgres |", other);
+        Assert.Equal(
+            $"Connection 'pg-two' reaches 2 databases of the 3 its settings list. Its own database is {_db.Database}. " +
+            $"It can't reach {S}_absent.\n- {_db.Database}\n- postgres",
+            two);
+        Assert.Equal($"Connection 'pg-one' reaches 1 database of the 1 its settings list. Its own database is {_db.Database}.\n- {_db.Database}", one);
+    }
+
+    [PostgresFact]
+    public async Task An_unlisted_database_is_refused_before_connecting()
+    {
+        ToolRunner runner = RunnerWithLists();
+
+        McpException write = await Assert.ThrowsAsync<McpException>(() =>
+            runner.ExecuteQueryAsync("pg-one", $"CREATE TABLE {S}_nope (i int)", "postgres", null, null, null, None));
+        McpException schemas = await Assert.ThrowsAsync<McpException>(() => runner.ListSchemasAsync("pg-one", "postgres", None));
+        McpException refused = await Assert.ThrowsAsync<McpException>(() =>
+            runner.ExecuteQueryAsync("pg-one-wrong", "SELECT 1", "postgres", null, null, null, None));
+        McpException login = await Assert.ThrowsAsync<McpException>(() =>
+            runner.ExecuteQueryAsync("pg-one-wrong", "SELECT 1", null, null, null, null, None));
+
+        Assert.Equal(
+            "Refused, and nothing was sent. Connection 'pg-one' may reach only the databases its settings list, and 'postgres' " +
+            $"isn't one of them. It may reach {_db.Database}.",
+            write.Message);
+        Assert.Equal(write.Message, schemas.Message);
+
+        // A call that connected would have failed its login, as the call to the listed database does. Postgres compares
+        // database names exactly, so the listed Postgres isn't postgres.
+        Assert.Equal(
+            "Refused, and nothing was sent. Connection 'pg-one-wrong' may reach only the databases its settings list, and " +
+            $"'postgres' isn't one of them. It may reach {_db.Database} and Postgres.",
+            refused.Message);
+        Assert.Contains("28P01", login.Message);
+    }
+
     /// <summary>A refused password with another part after it is what an unquoted ';' in the password looks like, and
     /// the error says so. A quoted password, or one that is last, gets no hint. No error holds the password.</summary>
     [PostgresFact]

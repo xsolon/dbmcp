@@ -13,8 +13,13 @@
     // Postgres, for development. The string, password included, comes from
     // DBMCP_Connections__app-dev__ConnectionString, for example:
     // Host=localhost;Database=app_dev;Username=app_dev;Password=…
+    // Databases lists the only databases this connection may open, by their exact names. A call that names any other
+    // is refused before anything connects, so this writable connection can't open production on the same server,
+    // even when its login could. The database the string names must be on the list. Leave Databases out to reach
+    // every database the login can.
     "app-dev": {
       "Engine": "postgres",
+      "Databases": ["app_dev", "app_test"],
       "Description": "the app's dev and test databases",
     },
 

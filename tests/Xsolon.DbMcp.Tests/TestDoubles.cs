@@ -39,7 +39,8 @@ internal sealed class FakeEngine : IDbEngine
 
     public SqlDialect Dialect { get; }
 
-    public StringComparer DatabaseNameComparer => StringComparer.Ordinal;
+    /// <summary>Exact, as on Postgres, unless a test gives SQL Server's.</summary>
+    public StringComparer DatabaseNameComparer { get; init; } = StringComparer.Ordinal;
 
     /// <summary>What opening a connection to a database does. Default: succeeds.</summary>
     public Func<string?, CancellationToken, Task> OnOpen { get; set; } = (_, _) => Task.CompletedTask;

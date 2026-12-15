@@ -96,7 +96,7 @@ default.
 
 | Connection | What it shows |
 |---|---|
-| `app-dev` | Postgres for development. Its string comes from the environment. |
+| `app-dev` | Postgres for development, limited to the dev and test databases with `Databases`. Its string comes from the environment. |
 | `app-prod` | Postgres production, read-only. Its string comes from the environment. |
 | `sql-dev` | SQL Server, signed in as the user who runs dbmcp with Integrated Security. Its string holds no password, so it's in the file. |
 | `sql-reports` | SQL Server with no default database, read-only. A SQL login's string comes from the environment. |
@@ -169,7 +169,8 @@ is unavailable. In Claude Code, `/mcp` shows the server's status. Claude Desktop
 | A connection is `unavailable: no connection string …` | No environment variable matches the connection's name. | Name the variable `DBMCP_Connections__<name>__ConnectionString`, with two underscores on each side and the connection's name exactly as the settings file spells it. |
 | `export: … not a valid identifier` | The shell refuses a variable name with a hyphen in it. | Set the variable with `env "DBMCP_Connections__app-dev__ConnectionString=…" dbmcp serve …`, in the client's `env` block, or with a launcher. |
 | `Unexpected token '-dev'` in PowerShell | `$env:` ends the variable's name at the hyphen. | Put the name in braces, as in `${env:DBMCP_Connections__app-dev__ConnectionString} = '…'`. |
-| A connection is `unavailable: unknown setting '…'` | You misspelled a setting's name. | A connection takes `Engine`, `ConnectionString`, `ReadOnly` and `Description`. |
+| A connection is `unavailable: unknown setting '…'` | You misspelled a setting's name. | A connection takes `Engine`, `ConnectionString`, `ReadOnly`, `Databases` and `Description`. |
+| A connection is `unavailable: the database its connection string names isn't in Databases …` | The connection's `Databases` leaves out its own database, which a call uses when it passes no `database`. | Add that database to `Databases`, or name a listed one in the string. The reason doesn't name the string's database, because after an unquoted password it can be the rest of the password. |
 | A connection is `unavailable: its connection string doesn't parse …` | The string isn't `Key=value` pairs separated by `;`. A pasted URI, such as `postgresql://user:password@host/db`, is the usual cause, and so is a value that holds an unquoted `;`. | Write the string as `Key=value` pairs, such as `Host=…;Username=…;Password=…` for Postgres or `Server=…;User ID=…;Password=…` for SQL Server. Quote a value that holds `;`, as in `Password='a;b'`. The reason names the part by its number and never quotes the string. |
 | A connection is `unavailable: part … of its connection string sets …, which part … already set` | The string sets a keyword twice, and the provider would keep the later value. A password with an unquoted `;` does this when the rest of it reads as a pair, as `Password=ab;Database=cd` does after an earlier `Database`. | Quote a password that holds `;`, as in `Password='a;b'`, or take out the extra part. Until then the connection shows no server, login or database. |
 | A login fails, and the error ends with `The part after the password sets …` | The password is unquoted and another part follows it. If the password holds a `;`, the provider ended it there and read the rest as that part. When the string sets that keyword nowhere else, dbmcp can't tell it from a string that means what it says, so `list_connections` and the login's error show the rest of the password as that setting, such as the default database. | Quote the password, as in `Password='a;b'`. |
@@ -203,6 +204,7 @@ every setting.
 | `Engine` | `postgres` (Npgsql) or `sqlserver` (Microsoft.Data.SqlClient). |
 | `ConnectionString` | The provider's connection string. Leave it out to take it from the environment (below). |
 | `ReadOnly` | `true` makes the connection read-only (below). Default `false`. |
+| `Databases` | The databases the connection may reach, as a JSON array of exact names, such as `["app_dev", "app_test"]`. Leave it out to reach any database the login can (below). |
 | `Description` | Shown to the agent, in the server instructions and `list_connections`. |
 | `Limits.<limit>` | See Limits. |
 
@@ -214,10 +216,12 @@ every setting.
   so reading files from it would let that repo change the policy.
 - **Unavailable connections.** A connection is unavailable when it has a bad name, an unknown engine, an unknown
   setting, a `ReadOnly` that isn't `true` or `false`, or a connection string that is missing, that the provider
-  can't parse, or that sets a keyword twice. `list_connections` shows it with the reason, and calls to it fail with the
-  reason. The other connections still work. A reason never quotes the connection string. For a string that doesn't
-  parse, it says which part, by its number, the provider stopped at and why, or that the string looks like a URI. For a
-  keyword set twice, it names both parts and the keyword.
+  can't parse, or that sets a keyword twice. So is a connection whose `Databases` isn't a JSON array, is empty, holds
+  an entry that isn't a non-empty string, names one database twice, or leaves out the database the connection string
+  names. `list_connections` shows it with the reason, and calls to it fail with the reason. The other connections
+  still work. A reason never quotes the connection string. For a string that doesn't parse, it says which part, by
+  its number, the provider stopped at and why, or that the string looks like a URI. For a keyword set twice, it names
+  both parts and the keyword.
 - **What the server forces.** Whatever a connection string says, the server turns off pooling, sets its own connect
   and command timeouts, and sets `Application Name=dbmcp` when the string sets none. On Postgres it also sets
   `Include Error Detail`, and a read-only connection starts its sessions with `default_transaction_read_only=on`. On
@@ -228,8 +232,8 @@ every setting.
   on Windows and a Kerberos ticket elsewhere. `list_connections` shows that login as `DOMAIN\user (Windows)` or
   `user (Kerberos)`.
 - **Connections with no database.** A SQL Server connection string may name no `Database`. The connection then
-  reaches every database its login may open, and every tool but `list_databases` needs a `database` argument. The
-  server refuses a call without one and lists the databases.
+  reaches every database its login may open, or the ones its `Databases` lists, and every tool but `list_databases`
+  needs a `database` argument. The server refuses a call without one and lists the databases.
 
 ### Limits
 
@@ -251,8 +255,8 @@ a background task. They also keep a reply under 50,000 characters, past which Cl
 
 | Tool | Parameters | Returns |
 |---|---|---|
-| `list_connections` | none | Each connection: engine, server, login, default database, read-only, description, and the problem if it is unavailable. Opens nothing. |
-| `list_databases` | `connection` | Every database the connection's login can reach. On SQL Server, the online databases `HAS_DBACCESS` allows: user databases first, then the system ones (`master`, `msdb`, …). |
+| `list_connections` | none | Each connection: engine, server, login, default database, the databases it may reach (its `Databases`, or `any`), read-only, description, and the problem if it is unavailable. Opens nothing. |
+| `list_databases` | `connection` | Every database the connection's login can reach. On SQL Server, the online databases `HAS_DBACCESS` allows: user databases first, then the system ones (`master`, `msdb`, …). For a connection with `Databases`, only the listed ones among them. |
 | `execute_query` | `connection`, `query`, `database?`, `maxRows?`, `maxCellLength?`, `timeoutSeconds?` | Every result set as a Markdown table, the rows affected, notices (Postgres) or messages and `PRINT` output (SQL Server), and notes when something was cut. |
 | `list_schemas` | `connection`, `database?` | The schemas, without the system ones. |
 | `list_objects` | `connection`, `database?`, `schema?`, `kind?`, `nameLike?` | Tables, views, procedures, functions and sequences, with schema and kind. `nameLike` is a LIKE pattern. |
@@ -288,6 +292,18 @@ descriptions first, then any names that still don't fit.
   list per connection for five minutes and refreshes it once on a miss. If the database still isn't in it, the server
   refuses the call and shows the list. When the connection's own database can't be opened, during a restore for
   example, the server reads the list through the database the call names.
+- **A connection's list of databases.** A connection with `Databases` reaches only the databases it lists. The server
+  refuses a `database` argument outside the list before it opens a connection, on every tool that takes one, and the
+  refusal names the databases the connection may reach. `list_databases` shows only the listed databases that exist,
+  and `list_connections` shows the list, or `any` for a connection without one. The database the connection string
+  names must be on the list, or the connection is unavailable. When the string names none, each call still passes
+  `database`, and the server reads the list of databases through the first listed one. Names are exact, with no
+  patterns, and compare as the engine compares them, exactly on Postgres and without case on SQL Server. Use it when
+  a dev and a production database share a server and a login, so the writable dev connection can't open production.
+- **What the list doesn't stop.** `Databases` decides which database a call opens, not what its SQL names. On SQL
+  Server a query can reach another database the login may open, with a three-part name such as
+  `app_prod.dbo.orders` or with `USE`. On Postgres a query reaches another database only through an extension such as
+  `dblink` or `postgres_fdw`. Only the login stops those.
 - **The login decides what can be written.** On a connection that isn't read-only, `execute_query` sends what it's
   given, with the login's own rights. The agent can change whatever the login can change, production included. Give
   each connection a login with the rights you want an agent to have, and a read-only role on production.
@@ -377,9 +393,9 @@ docker compose down -v
 To use another password, set `DBMCP_TEST_PASSWORD` before `docker compose up` and use it in both strings.
 
 - The Postgres tests log in as `dbmcp_test` (CREATEROLE), make a schema and a SELECT-only role of their own per run,
-  and drop both at the end.
-- The SQL Server tests log in as `sa`, make a database `dbmcp_it_<run>` and a `db_datareader` login of their own, and
-  drop both at the end.
+  and drop both at the end. They also open the server's `postgres` database, as a second database on the same login.
+- The SQL Server tests log in as `sa`, make two databases, `dbmcp_it_<run>` and `dbmcp_it_<run>_other`, and a
+  `db_datareader` login of their own, and drop them at the end.
 - Each set of database tests skips itself when its variable isn't set. The stdio smoke tests start the built server
   and need no database.
 - The SQL Server image is amd64 only. On Apple silicon it runs under Docker Desktop's Rosetta emulation.

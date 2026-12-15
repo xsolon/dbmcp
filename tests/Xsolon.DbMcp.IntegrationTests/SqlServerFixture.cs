@@ -28,8 +28,9 @@ public sealed class SqlServerFactAttribute : FactAttribute
 /// A database per run, <c>dbmcp_it_&lt;run&gt;</c>, with schema <c>app</c>: a table and one that references it, a view,
 /// a function, a procedure and a sequence; a reader login that is only db_datareader there; and a runner over four
 /// connections: <c>ss</c> (the test login, the run's database), <c>ss-ro</c> (the same, ReadOnly), <c>ss-reader</c>
-/// (the reader login) and <c>ss-server</c> (the test login with no database). Everything is dropped at the end. The
-/// container's other databases are never touched.
+/// (the reader login) and <c>ss-server</c> (the test login with no database). A second, empty database,
+/// <c>dbmcp_it_&lt;run&gt;_other</c>, stands in for another environment on the same server and login. Everything is
+/// dropped at the end. The container's other databases are never touched.
 /// </summary>
 public sealed class SqlServerFixture : IAsyncLifetime
 {
@@ -38,6 +39,9 @@ public sealed class SqlServerFixture : IAsyncLifetime
     private readonly string _run = Convert.ToHexString(RandomNumberGenerator.GetBytes(4)).ToLowerInvariant();
 
     public string Database => "dbmcp_it_" + _run;
+
+    /// <summary>A second database the test login reaches, for the connections whose settings list databases.</summary>
+    public string Other => Database + "_other";
 
     public string Reader => "dbmcp_it_reader_" + _run;
 
@@ -57,6 +61,7 @@ public sealed class SqlServerFixture : IAsyncLifetime
         await using (SqlConnection master = await OpenAdminAsync("master"))
         {
             await ExecuteAsync(master, $"CREATE DATABASE [{Database}]");
+            await ExecuteAsync(master, $"CREATE DATABASE [{Other}]");
             await ExecuteAsync(master, $"CREATE LOGIN [{Reader}] WITH PASSWORD = N'{readerPassword}', CHECK_POLICY = OFF, DEFAULT_DATABASE = [{Database}]");
         }
 
@@ -122,6 +127,11 @@ public sealed class SqlServerFixture : IAsyncLifetime
             BEGIN
                 ALTER DATABASE [{Database}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE;
                 DROP DATABASE [{Database}];
+            END;
+            IF DB_ID(N'{Other}') IS NOT NULL
+            BEGIN
+                ALTER DATABASE [{Other}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE;
+                DROP DATABASE [{Other}];
             END;
             IF SUSER_ID(N'{Reader}') IS NOT NULL DROP LOGIN [{Reader}];
             """);
