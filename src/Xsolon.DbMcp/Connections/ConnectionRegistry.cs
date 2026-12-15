@@ -17,7 +17,7 @@ internal sealed class RegisteredConnection
         ReadOnly = settings.ReadOnly;
         ConnectionString = problem is null ? settings.ConnectionString : null;
         Engine = problem is null ? engine : null;
-        Target = target;
+        Target = problem is null ? target : null;
         Problem = problem;
         Databases = new DatabaseListCache(clock);
     }
@@ -90,6 +90,14 @@ internal sealed class ConnectionRegistry
                     // quoting the string.
                     problem = "its connection string doesn't parse: " + ExplainParseFailure(engine, connection.ConnectionString!);
                 }
+
+                if (problem is null && ExplainRepeatedKeyword(engine, connection.ConnectionString!) is string repeated)
+                {
+                    // Both providers keep a repeated keyword's last value. After a password with an unquoted ';' that
+                    // value is the rest of the password, so the connection shows no server, login or database.
+                    problem = repeated;
+                    target = null;
+                }
             }
 
             all.Add(new RegisteredConnection(connection, engine, target, problem, clock));
@@ -113,6 +121,20 @@ internal sealed class ConnectionRegistry
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             return ConnectionStringDiagnosis.NotPairs;
+        }
+    }
+
+    /// <summary>The engine's reason for a keyword set twice, or null. Should the check itself fail, the connection is
+    /// served as the provider parsed it.</summary>
+    private static string? ExplainRepeatedKeyword(IDbEngine engine, string configured)
+    {
+        try
+        {
+            return engine.ExplainRepeatedKeyword(configured);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            return null;
         }
     }
 

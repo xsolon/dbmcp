@@ -33,6 +33,14 @@ internal interface IDbEngine
     /// Never the provider's message, which can quote the password.</summary>
     string ExplainParseFailure(string configured);
 
+    /// <summary>Why a string that <see cref="Describe"/> parsed can't be served: it sets a keyword twice, which a
+    /// password split at an unquoted ';' can do. Null when it doesn't. Said without any of its text.</summary>
+    string? ExplainRepeatedKeyword(string configured);
+
+    /// <summary>What to add when opening fails because the password is wrong, and the configured string's password is
+    /// unquoted with another part after it; otherwise null. Said without any of the string's text.</summary>
+    string? ExplainLoginFailure(Exception exception, string configured);
+
     /// <summary>
     /// The connection's own string with the database swapped in (when given) and the server's policy forced:
     /// no pooling, its connect and command timeouts, and nothing taken from the string that would loosen them.

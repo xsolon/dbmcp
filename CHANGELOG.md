@@ -3,6 +3,25 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.3] - 2026-12-15
+
+### Fixed
+
+- A connection string that sets a keyword twice makes its connection unavailable. Both providers keep the last value
+  and say nothing, so a password with an unquoted `;`, as in `Password=ab;Database=cd`, could replace an earlier
+  `Database` and show `cd`, the rest of the password, in `list_connections`. Synonyms count as one keyword. The reason
+  names the two parts by number and the keyword by the provider's name, and points at the password when the later part
+  follows it. The connection shows no server, login or database.
+- A login that fails with Postgres SQLSTATE 28P01 or SQL Server error 18456 says when the password is unquoted and
+  another part follows it. The error names that part's keyword and says to quote a password that holds `;`.
+
+### Tests
+
+- Unit tests pin the reasons, and that a keyword set twice shows no part of the password in the reason, the startup
+  line, the error a call gets or `list_connections`.
+- Integration tests on both engines pin the login hint, and that a quoted password or a password in last place gets
+  none.
+
 ## [1.3.2] - 2026-12-15
 
 The first public release.

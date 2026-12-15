@@ -1,8 +1,14 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using ModelContextProtocol;
+using Npgsql;
+using Xsolon.DbMcp.Configuration;
+using Xsolon.DbMcp.Connections;
+using Xsolon.DbMcp.Tools;
 using Xunit;
 
 namespace Xsolon.DbMcp.IntegrationTests;
@@ -230,6 +236,41 @@ public sealed class PostgresToolTests
 
         Assert.Contains("reaches no database named 'no_such_database_here'", ex.Message);
         Assert.Contains("| " + _db.Database + " |", own);
+    }
+
+    /// <summary>A refused password with another part after it is what an unquoted ';' in the password looks like, and
+    /// the error says so. A quoted password, or one that is last, gets no hint. No error holds the password.</summary>
+    [PostgresFact]
+    public async Task A_refused_password_followed_by_another_part_gets_the_quoting_hint()
+    {
+        const string wrong = "Vq8Jt3Lx";
+        var builder = new NpgsqlConnectionStringBuilder(PostgresFixture.ConnectionString) { Username = _db.Reader };
+        builder.Remove("Password");
+        builder.Remove("Database");
+        string start = builder.ConnectionString;
+        string json = JsonSerializer.Serialize(new Dictionary<string, object>
+        {
+            ["Connections"] = new Dictionary<string, object>
+            {
+                ["split"] = new { Engine = "postgres", ConnectionString = $"{start};Password={wrong};Database={_db.Database}", Description = "a part after the password" },
+                ["quoted"] = new { Engine = "postgres", ConnectionString = $"{start};Password='{wrong}';Database={_db.Database}", Description = "a quoted password" },
+                ["last"] = new { Engine = "postgres", ConnectionString = $"{start};Database={_db.Database};Password={wrong}", Description = "the password last" },
+            },
+        });
+        var runner = new ToolRunner(new ConnectionRegistry(DbMcpSettings.Parse(json, _ => null), [new PostgresEngine()]), new ConnectionGate());
+
+        McpException split = await Assert.ThrowsAsync<McpException>(() => runner.ExecuteQueryAsync("split", "SELECT 1", null, null, null, null, None));
+        McpException quoted = await Assert.ThrowsAsync<McpException>(() => runner.ExecuteQueryAsync("quoted", "SELECT 1", null, null, null, null, None));
+        McpException last = await Assert.ThrowsAsync<McpException>(() => runner.ExecuteQueryAsync("last", "SELECT 1", null, null, null, null, None));
+
+        Assert.EndsWith("(SQLSTATE 28P01)\nThe part after the password sets Database. If the password holds a ';', quote it, as in Password='a;b'.", split.Message);
+        Assert.EndsWith("(SQLSTATE 28P01)", quoted.Message);
+        Assert.EndsWith("(SQLSTATE 28P01)", last.Message);
+        foreach (McpException ex in new[] { split, quoted, last })
+        {
+            Assert.DoesNotContain(wrong, ex.Message, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("8jt3", ex.Message, StringComparison.OrdinalIgnoreCase);
+        }
     }
 
     [PostgresFact]

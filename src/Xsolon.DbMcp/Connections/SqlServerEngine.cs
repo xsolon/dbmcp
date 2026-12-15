@@ -33,10 +33,13 @@ internal sealed class SqlServerEngine : IDbEngine
     /// <summary>"SHOWPLAN permission denied in database".</summary>
     internal const int ShowPlanDenied = 262;
 
+    /// <summary>"Login failed for user": a wrong password, among other causes the server doesn't name.</summary>
+    internal const int LoginFailed = 18456;
+
     private static readonly string DefaultApplicationName = new SqlConnectionStringBuilder().ApplicationName;
 
     /// <summary>A builder's Keys are every keyword SqlClient takes, as it spells them.</summary>
-    private static readonly ConnectionStringDiagnosis Diagnosis = new(
+    internal static readonly ConnectionStringDiagnosis Diagnosis = new(
         "SQL Server",
         "Server=...,1433;Database=...;User ID=...;Password=...",
         () => new SqlConnectionStringBuilder(),
@@ -86,6 +89,13 @@ internal sealed class SqlServerEngine : IDbEngine
     }
 
     public string ExplainParseFailure(string configured) => Diagnosis.Explain(configured);
+
+    public string? ExplainRepeatedKeyword(string configured) => Diagnosis.Repeat(configured);
+
+    public string? ExplainLoginFailure(Exception exception, string configured) =>
+        exception is SqlException sql && sql.Errors.Cast<SqlError>().Any(e => e.Number == LoginFailed)
+            ? Diagnosis.LoginHint(configured)
+            : null;
 
     public string BuildConnectionString(string configured, string? database, bool readOnly, LimitSettings limits)
     {

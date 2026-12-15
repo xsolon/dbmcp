@@ -13,7 +13,7 @@
     <OutputType>Exe</OutputType>
     <AssemblyName>Xsolon.DbMcp</AssemblyName>
     <RootNamespace>Xsolon.DbMcp</RootNamespace>
-    <Version>1.3.2</Version>
+    <Version>1.3.3</Version>
     <Product>dbmcp</Product>
   </PropertyGroup>
 

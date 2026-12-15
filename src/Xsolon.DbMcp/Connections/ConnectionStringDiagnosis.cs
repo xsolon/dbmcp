@@ -12,7 +12,8 @@ namespace Xsolon.DbMcp.Connections;
 internal sealed record RemovedKeyword(string Keyword, string RemovedIn);
 
 /// <summary>
-/// Says why an engine's connection string doesn't parse, without any of its text.
+/// Says why an engine's connection string doesn't parse, or sets a keyword twice, and what a failed login may owe to
+/// the password, all without any of the string's text.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -27,6 +28,12 @@ internal sealed record RemovedKeyword(string Keyword, string RemovedIn);
 /// its pairs are applied in order to a new builder of the provider, so the part named is the one the provider stopped
 /// at. A keyword is suggested only when one is a letter or two away and the part doesn't follow the password, because
 /// a part after the password may be the rest of it.
+/// </para>
+/// <para>
+/// A string that parses can still hold a split password: <c>Password=ab;Database=cd</c> is valid, and the provider
+/// reads <c>cd</c> as the database. When an earlier part also sets the database, the string sets it twice, and
+/// <see cref="Repeat"/> says so. When it doesn't, nothing tells the string from one that means what it says, and only
+/// a failed login does: <see cref="LoginHint"/> names the keyword of the part after an unquoted password.
 /// </para>
 /// </remarks>
 internal sealed partial class ConnectionStringDiagnosis
@@ -155,6 +162,103 @@ internal sealed partial class ConnectionStringDiagnosis
 
         // Every pair applies one at a time, yet the provider refused the whole. Say what it takes.
         return $"{NotPairs} that it takes, such as {_example} for {_engine}";
+    }
+
+    /// <summary>
+    /// Why a string the provider parsed still can't be served: it sets a keyword twice, and the provider keeps the
+    /// later value without a word. After a password that holds an unquoted <c>;</c>, that value is the rest of the
+    /// password. Null when no keyword is set twice. Synonyms count as one keyword (Database and Initial Catalog on SQL
+    /// Server), and the keyword is named as the provider names it.
+    /// </summary>
+    public string? Repeat(string configured)
+    {
+        var pairs = new List<Pair>();
+        if (Split(configured, pairs) is not null)
+        {
+            return null;
+        }
+
+        var setIn = new Dictionary<string, int>(StringComparer.Ordinal);
+        for (int i = 0; i < pairs.Count; i++)
+        {
+            if (Canonical(pairs[i]) is not string keyword)
+            {
+                continue;
+            }
+
+            if (setIn.TryGetValue(keyword, out int earlier))
+            {
+                string reason = $"part {Number(pairs[i].Part)} of its connection string sets {keyword}, which part {Number(earlier)} already set";
+                return i > 0 && IsPassword(pairs[i - 1].Keyword) && !pairs[i - 1].Quoted ? $"{reason}. {AfterPasswordHint}" : reason;
+            }
+
+            setIn[keyword] = pairs[i].Part;
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// What to add to a login that failed on its password, when the string's password is unquoted and another part
+    /// follows it: that part may be the rest of the password. Null otherwise. The part is named by the keyword it sets,
+    /// as the provider names it.
+    /// </summary>
+    public string? LoginHint(string configured)
+    {
+        var pairs = new List<Pair>();
+        if (Split(configured, pairs) is not null)
+        {
+            return null;
+        }
+
+        int password = pairs.FindLastIndex(p => Canonical(p) == "Password");
+        if (password < 0 || password == pairs.Count - 1 || pairs[password].Quoted)
+        {
+            return null;
+        }
+
+        return Canonical(pairs[password + 1]) is string keyword
+            ? $"The part after the password sets {keyword}. If the password holds a ';', quote it, as in Password='a;b'."
+            : null;
+    }
+
+    /// <summary>
+    /// The keyword a pair sets, as the provider's own list spells it. The pair is applied to a new builder, which
+    /// writes its keyword under the one name the provider maps every synonym to (UID and User ID to User ID, Database
+    /// to Initial Catalog). Null for a pair with no value, which sets nothing, and for a name the list doesn't hold, so
+    /// nothing taken from the string is ever returned.
+    /// </summary>
+    private string? Canonical(Pair pair)
+    {
+        if (pair.Value is null)
+        {
+            return null;
+        }
+
+        DbConnectionStringBuilder builder = _newBuilder();
+        if (!Applies(builder, pair))
+        {
+            return null;
+        }
+
+        string written;
+        try
+        {
+            written = builder.ConnectionString;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            return null;
+        }
+
+        int equals = written.IndexOf('=', StringComparison.Ordinal);
+        if (equals <= 0)
+        {
+            return null;
+        }
+
+        string name = written[..equals].Trim();
+        return _keywords.FirstOrDefault(k => string.Equals(k, name, StringComparison.OrdinalIgnoreCase));
     }
 
     private static string SayFault(Fault fault, int part, bool afterPassword)
@@ -330,6 +434,7 @@ internal sealed partial class ConnectionStringDiagnosis
         pair = null;
         string? keyword = null;
         string? value = null;
+        bool quoted = false;
         int part = semicolons + 1;
         State state = State.NothingYet;
         char c = '\0';
@@ -416,12 +521,14 @@ internal sealed partial class ConnectionStringDiagnosis
                     if (c == '\'')
                     {
                         state = State.SingleQuoteValue;
+                        quoted = true;
                         continue;
                     }
 
                     if (c == '"')
                     {
                         state = State.DoubleQuoteValue;
+                        quoted = true;
                         continue;
                     }
 
@@ -570,7 +677,7 @@ internal sealed partial class ConnectionStringDiagnosis
 
         if (keyword is not null)
         {
-            pair = new Pair(part, keyword, value);
+            pair = new Pair(part, keyword, value, quoted);
         }
 
         return null;
@@ -581,5 +688,6 @@ internal sealed partial class ConnectionStringDiagnosis
 
     /// <param name="Part">The part it starts in, counting from 1.</param>
     /// <param name="Value">Null for a pair with nothing after its '=', which the parser removes.</param>
-    private sealed record Pair(int Part, string Keyword, string? Value);
+    /// <param name="Quoted">The value is in quotes, so a ';' in it can't have split it.</param>
+    private sealed record Pair(int Part, string Keyword, string? Value, bool Quoted);
 }

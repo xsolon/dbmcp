@@ -70,6 +70,13 @@ internal sealed class FakeEngine : IDbEngine
 
     public string ExplainParseFailure(string configured) => "the fake engine takes server=...;user=...;database=...";
 
+    /// <summary>What a failed login adds, given the failure and the configured string. Default: nothing.</summary>
+    public Func<Exception, string, string?> LoginFailure { get; set; } = (_, _) => null;
+
+    public string? ExplainRepeatedKeyword(string configured) => null;
+
+    public string? ExplainLoginFailure(Exception exception, string configured) => LoginFailure(exception, configured);
+
     public string BuildConnectionString(string configured, string? database, bool readOnly, LimitSettings limits)
     {
         Dictionary<string, string> parts = Parse(configured);

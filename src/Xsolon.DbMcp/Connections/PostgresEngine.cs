@@ -27,6 +27,9 @@ internal sealed class PostgresEngine : IDbEngine
     /// <summary>cannot_connect_now: the server is starting, or the database is being restored.</summary>
     internal const string CannotConnectNow = "57P03";
 
+    /// <summary>invalid_password: the server refused the login's password.</summary>
+    internal const string InvalidPassword = "28P01";
+
     /// <summary>Added to a read-only connection's startup options: a second guard after the read-only transaction.</summary>
     internal const string ReadOnlyStartupOption = "-c default_transaction_read_only=on";
 
@@ -40,7 +43,7 @@ internal sealed class PostgresEngine : IDbEngine
         new("Write Coalescing Buffer Threshold Bytes", "Npgsql 11"),
     ];
 
-    private static readonly ConnectionStringDiagnosis Diagnosis = new(
+    internal static readonly ConnectionStringDiagnosis Diagnosis = new(
         "Postgres",
         "Host=...;Port=5432;Database=...;Username=...;Password=...",
         () => new NpgsqlConnectionStringBuilder(),
@@ -71,6 +74,11 @@ internal sealed class PostgresEngine : IDbEngine
     }
 
     public string ExplainParseFailure(string configured) => Diagnosis.Explain(configured);
+
+    public string? ExplainRepeatedKeyword(string configured) => Diagnosis.Repeat(configured);
+
+    public string? ExplainLoginFailure(Exception exception, string configured) =>
+        exception is PostgresException { SqlState: InvalidPassword } ? Diagnosis.LoginHint(configured) : null;
 
     /// <summary>The keywords Npgsql takes, as it spells them: the display name of each connection-string property
     /// that isn't obsolete.</summary>
