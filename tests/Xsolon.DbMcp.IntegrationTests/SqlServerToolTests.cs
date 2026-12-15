@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Data.Common;
 using System.Diagnostics;
 using System.Text.Json;
 using System.Threading;
@@ -8,6 +9,7 @@ using Microsoft.Data.SqlClient;
 using ModelContextProtocol;
 using Xsolon.DbMcp.Configuration;
 using Xsolon.DbMcp.Connections;
+using Xsolon.DbMcp.Output;
 using Xsolon.DbMcp.Tools;
 using Xunit;
 
@@ -372,6 +374,114 @@ public sealed class SqlServerToolTests
             Assert.DoesNotContain(wrong, ex.Message, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain("8jt3", ex.Message, StringComparison.OrdinalIgnoreCase);
         }
+    }
+
+    /// <summary>
+    /// The reviewer's texts, on this run's table. Before 1.3.4 a read-only connection ran each of them. The first
+    /// committed its DELETE. The others wrote app.items through a #name that is an alias or a common table
+    /// expression, which the rollback undid after the table's triggers had fired.
+    /// </summary>
+    [SqlServerFact]
+    public async Task The_review_texts_are_refused_on_a_read_only_connection_and_every_row_stays()
+    {
+        string[] texts =
+        [
+            "SELECT 1 --\r COMMIT DELETE FROM app.items WHERE id = 1",
+            "SELECT 1; UPDATE #a SET name = N'x' FROM app.items AS #a WHERE #a.id = 3; SELECT name FROM app.items",
+            "SELECT 1; DELETE #a FROM app.items AS #a WHERE #a.id = 3; SELECT id FROM app.items",
+            "SELECT 1; DELETE FROM #a FROM app.items #a WHERE #a.id = 2",
+            "WITH #c AS (SELECT * FROM app.items) DELETE FROM #c WHERE id = 1",
+            "WITH [#c] AS (SELECT * FROM app.items) UPDATE #c SET name = N'x' WHERE id = 2",
+            "WITH #C AS (SELECT * FROM app.items) INSERT INTO #c (id, name) VALUES (9, N'nine')",
+        ];
+        object? names = await _db.ScalarAsync("SELECT STRING_AGG(name, N',') WITHIN GROUP (ORDER BY id) FROM app.items");
+
+        foreach (string text in texts)
+        {
+            McpException ex = await Assert.ThrowsAsync<McpException>(() => Run("ss-ro", text));
+            McpException analyze = await Assert.ThrowsAsync<McpException>(() => _db.Runner.ExplainQueryAsync("ss-ro", text, null, true, None));
+
+            Assert.StartsWith("Refused, and nothing was sent", ex.Message);
+            Assert.Contains("Nothing was sent", analyze.Message, StringComparison.OrdinalIgnoreCase);
+            Assert.Equal(3, await ItemCountAsync());
+            Assert.Equal(names, await _db.ScalarAsync("SELECT STRING_AGG(name, N',') WITHIN GROUP (ORDER BY id) FROM app.items"));
+        }
+    }
+
+    [SqlServerFact]
+    public async Task SET_PARSEONLY_after_a_lone_CR_is_refused_and_creates_nothing()
+    {
+        const string batch = "SELECT 1 --\r SET PARSEONLY ON; CREATE TABLE app.parsed_cr (i int); SET PARSEONLY OFF;";
+
+        McpException writable = await Assert.ThrowsAsync<McpException>(() => Run("ss", batch));
+        McpException readOnly = await Assert.ThrowsAsync<McpException>(() => Run("ss-ro", batch));
+
+        Assert.Contains("SET PARSEONLY is refused on every connection", writable.Message);
+        Assert.Contains("SET PARSEONLY is refused on every connection", readOnly.Message);
+        Assert.Null(await _db.ScalarAsync("SELECT OBJECT_ID(N'app.parsed_cr')"));
+    }
+
+    /// <summary>
+    /// The guard behind the read check. A batch that commits, sent straight to the engine as if the check had missed
+    /// its COMMIT, fails with a reply that says what the batch did may have been committed. It was: the row it
+    /// inserted is there afterwards. The reply before 1.3.4 said nothing the batch did stayed.
+    /// </summary>
+    [SqlServerFact]
+    public async Task A_batch_that_ends_dbmcps_transaction_is_said_to_have_maybe_committed()
+    {
+        await using (SqlConnection admin = await _db.OpenAdminAsync())
+        {
+            await SqlServerFixture.ExecuteAsync(admin, "CREATE TABLE app.commit_probe (i int)");
+        }
+
+        try
+        {
+            var engine = new SqlServerEngine();
+            var limits = new LimitSettings();
+            var formatter = new ResultFormatter(limits);
+            var options = new ExecuteOptions(10, 100, 30);
+            string connection = engine.BuildConnectionString(SqlServerFixture.ConnectionString!, _db.Database, readOnly: true, limits);
+
+            McpException execute;
+            await using (DbConnection open = engine.CreateConnection(connection))
+            {
+                await open.OpenAsync();
+                execute = await Assert.ThrowsAsync<McpException>(() =>
+                    engine.ExecuteAsync(open, "INSERT app.commit_probe VALUES (1); COMMIT", readOnly: true, options, formatter, None));
+            }
+
+            McpException profile;
+            await using (DbConnection open = engine.CreateConnection(connection))
+            {
+                await open.OpenAsync();
+                profile = await Assert.ThrowsAsync<McpException>(() =>
+                    engine.ExplainAsync(open, "INSERT app.commit_probe VALUES (2) COMMIT", analyze: true, readOnly: false, options, formatter, None));
+            }
+
+            Assert.Equal(SqlServerEngine.TransactionEnded, execute.Message);
+            Assert.Equal(SqlServerEngine.TransactionEnded, profile.Message);
+            Assert.Equal(2, Convert.ToInt32(await _db.ScalarAsync("SELECT count(*) FROM app.commit_probe")));
+        }
+        finally
+        {
+            await using SqlConnection admin = await _db.OpenAdminAsync();
+            await SqlServerFixture.ExecuteAsync(admin, "DROP TABLE IF EXISTS app.commit_probe");
+        }
+    }
+
+    [SqlServerFact]
+    public async Task A_read_only_batch_still_writes_its_own_temp_tables()
+    {
+        string text = await Run("ss-ro", """
+            SET NOCOUNT ON;
+            CREATE TABLE #t (id int, name nvarchar(50));
+            INSERT #t SELECT id, name FROM app.items;
+            UPDATE #t SET name = UPPER(name) WHERE id IN (SELECT id FROM app.items WHERE id > 1);
+            DELETE FROM #t WHERE id = 1;
+            WITH x AS (SELECT id FROM #t) SELECT count(*) AS n FROM x;
+            """);
+
+        Assert.Contains("| 2 |", text);
     }
 
     [SqlServerFact]

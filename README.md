@@ -120,7 +120,9 @@ Each command asks for the string, so it stays out of your shell's history. Then:
    ```
 
 If a string isn't saved, its connection shows as unavailable, with the reason, and the other connections still work.
-The comments at the top of each launcher say how to change its folder and the `dbmcp` it starts.
+The comments at the top of each launcher say how to change its folder and the `dbmcp` it starts. The strings travel
+only in the environment, never on a command line, so the process list never shows them. `dbmcp.sh` needs an `env`
+with the `-S` option for that. macOS and BSD have one, and so does GNU coreutils from 8.30.
 
 ## Other MCP clients
 
@@ -279,11 +281,15 @@ descriptions first, then any names that still don't fit.
   each connection a login with the rights you want an agent to have, and a read-only role on production.
 - **Read-only connections.** On a connection marked `ReadOnly`, the server runs only a read, in a transaction it
   always rolls back. On Postgres that transaction is also read-only. The server refuses anything else, with the
-  reason, before it opens a connection. On Postgres a read is one statement:
+  reason, before it opens a connection. If a batch ends that transaction on its own, the call fails and says that what
+  the batch did may have been committed. On Postgres a read is one statement:
   - nothing but white space after its first `;`;
   - starting with `SELECT`, `WITH`, `VALUES`, `TABLE` or `SHOW` (after any `(`);
   - holding no `INSERT`, `UPDATE`, `DELETE`, `MERGE`, `INTO`, `FOR SHARE` or `FOR KEY SHARE`, outside comments,
     literals and quoted identifiers.
+
+  The server sends only that statement, without the white space after its `;`, as one statement of the protocol.
+  Postgres refuses it if its own parser reads more than one there, and then nothing runs.
 
   On SQL Server a read is a batch, so `DECLARE`, `SET` and `SELECT` together are one read:
   - starting with `SELECT`, `WITH`, `DECLARE`, `SET`, `IF`, `USE`, `PRINT`, `BEGIN` or `WHILE` (after any `;` or `(`).
@@ -295,14 +301,21 @@ descriptions first, then any names that still don't fit.
   - except a write to a `#temp` table or a `@table` variable, which belongs to the session and ends with the call:
     `SELECT … INTO #t`, `INSERT [INTO] #t`, `UPDATE #t`, `DELETE [FROM] #t`, `MERGE [INTO] #t`, `TRUNCATE TABLE #t`,
     `CREATE TABLE #t` and `DROP TABLE [IF EXISTS] #t`. Anything the check can't read that way counts as a write.
+    An `UPDATE #t` or `DELETE #t` with a `FROM` clause counts as a write, because `#t` can be another table's alias
+    there. A `FROM` after the statement's `;` doesn't count. A write to a `#name` also counts as a write when the batch
+    may define a common table expression with a quoted name or a `#name`, because the write would then reach the
+    table behind it.
 
-  `explain_query` takes one statement on every connection, because Npgsql would run the rest. On SQL Server it counts
-  statements by their `;`. With `analyze` on a read-only connection, the statement must be a read.
+  `explain_query` takes one statement on every connection. On Postgres it sends only that statement, as one statement
+  of the protocol, and Postgres refuses text that holds more. On SQL Server it counts statements by their `;`. With
+  `analyze` on a read-only connection, the statement must be a read.
 - **Limits of the read check.** The check reads the text, not what the server will do. A function called from a
   `SELECT` can write, as `nextval` or a user-defined function can. On Postgres the read-only transaction refuses that
   write, and so does a read-only role. On SQL Server the rollback undoes what the check misses, except what no
   transaction holds, such as `NEXT VALUE FOR` a sequence. There only the login stops it. The Postgres check assumes
-  `standard_conforming_strings` is on, which is the default.
+  `standard_conforming_strings` is on, which is the default. With it off, the check can misread a literal, and the
+  read-only transaction is what refuses a write. The SQL Server check reads a batch's words, not its grammar, so a
+  login with no more rights than it needs matters most there.
 - **What can't be shown.** A value the provider can't map shows as `<type: unreadable here; cast it to text>`, and the
   rest of the row comes back. This happens with a Postgres extension's types, and with SQL Server's `hierarchyid`,
   `geography` and `geometry`, whose assembly SqlClient doesn't include. To show a SQL Server view's or routine's

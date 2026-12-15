@@ -204,4 +204,15 @@ public class SqlServerEngineTests
         Assert.Equal("sql1", connection.Target!.Server);
         Assert.Null(connection.DefaultDatabase);
     }
+
+    /// <summary>A batch that ended dbmcp's transaction did so with a COMMIT or ROLLBACK of its own, so what it did may
+    /// stay. The reply must never say it was all undone.</summary>
+    [Fact]
+    public void A_transaction_the_batch_ended_is_not_said_to_be_undone()
+    {
+        Assert.Contains("ended dbmcp's transaction", SqlServerEngine.TransactionEnded);
+        Assert.Contains("may have been committed", SqlServerEngine.TransactionEnded);
+        Assert.DoesNotContain("stays", SqlServerEngine.TransactionEnded);
+        Assert.Contains("may have been committed", PostgresEngine.TransactionEnded);
+    }
 }

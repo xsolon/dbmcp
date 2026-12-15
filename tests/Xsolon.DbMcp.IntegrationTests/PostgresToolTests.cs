@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Data.Common;
 using System.Diagnostics;
 using System.Text.Json;
 using System.Threading;
@@ -8,6 +9,7 @@ using ModelContextProtocol;
 using Npgsql;
 using Xsolon.DbMcp.Configuration;
 using Xsolon.DbMcp.Connections;
+using Xsolon.DbMcp.Output;
 using Xsolon.DbMcp.Tools;
 using Xunit;
 
@@ -271,6 +273,100 @@ public sealed class PostgresToolTests
             Assert.DoesNotContain(wrong, ex.Message, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain("8jt3", ex.Message, StringComparison.OrdinalIgnoreCase);
         }
+    }
+
+    /// <summary>The reviewer's texts, on this run's table. Before 1.3.4 a read-only connection ran each to the end, and
+    /// the DELETE after the COMMIT stayed.</summary>
+    private string[] ReviewTexts() =>
+    [
+        // A lone CR ends a -- comment.
+        $"SELECT 1 --\r; COMMIT; BEGIN READ WRITE; DELETE FROM {S}.items WHERE id = 1; COMMIT",
+        // E'…' continued on the next line keeps its backslash escapes.
+        $"SELECT E'a'\n'\\''; COMMIT; BEGIN READ WRITE; DELETE FROM {S}.items WHERE id = 2; COMMIT; --'",
+        // @ is an operator character, so $$ and E' start a quote after <@.
+        $"SELECT '{{a}}'::text[] <@$${{'}}$$ ; COMMIT; BEGIN READ WRITE; DELETE FROM {S}.items WHERE id = 3; COMMIT; --'",
+        $"SELECT '{{a}}'::text[] <@E'{{\\'}}'; COMMIT; BEGIN READ WRITE; DELETE FROM {S}.items WHERE id = 3; COMMIT; --'",
+    ];
+
+    [PostgresFact]
+    public async Task The_review_texts_are_refused_on_a_read_only_connection_and_every_row_stays()
+    {
+        foreach (string text in ReviewTexts())
+        {
+            McpException execute = await Assert.ThrowsAsync<McpException>(() =>
+                _db.Runner.ExecuteQueryAsync("pg-ro", text, null, null, null, null, None));
+            McpException explain = await Assert.ThrowsAsync<McpException>(() =>
+                _db.Runner.ExplainQueryAsync("pg-ro", text, null, null, None));
+
+            Assert.StartsWith("Refused, and nothing was sent", execute.Message);
+            Assert.Contains("holds more than one statement", execute.Message);
+            Assert.Contains("takes one statement", explain.Message);
+            Assert.Equal(3L, await _db.ScalarAsync($"SELECT count(*) FROM {S}.items"));
+        }
+    }
+
+    /// <summary>
+    /// The guard behind the read check: text sent as one statement goes in one Parse message, and the server refuses
+    /// one that holds more. These texts skip the check and go straight to the engine, the reviewer's among them, as if
+    /// dbmcp's lexer had read them wrong. explain_query with analyze, on a connection that may write, is the hardest
+    /// case: the old code ran every statement there, and the COMMIT kept the DELETE.
+    /// </summary>
+    [PostgresFact]
+    public async Task Text_the_server_reads_as_two_statements_is_refused_by_the_server()
+    {
+        var engine = new PostgresEngine();
+        var limits = new LimitSettings();
+        var formatter = new ResultFormatter(limits);
+        var options = new ExecuteOptions(10, 100, 30);
+        string[] texts =
+        [
+            $"SELECT 1; DELETE FROM {S}.items WHERE id = 1",
+            $"SELECT 1 -- note\r; COMMIT; DELETE FROM {S}.items WHERE id = 1; COMMIT",
+            .. ReviewTexts(),
+        ];
+
+        foreach (string text in texts)
+        {
+            await using (DbConnection readOnly = engine.CreateConnection(engine.BuildConnectionString(PostgresFixture.ConnectionString!, null, readOnly: true, limits)))
+            {
+                await readOnly.OpenAsync();
+                McpException execute = await Assert.ThrowsAsync<McpException>(() => engine.ExecuteAsync(readOnly, text, readOnly: true, options, formatter, None));
+                Assert.Equal(PostgresEngine.MoreThanOneStatement, execute.Message);
+            }
+
+            await using (DbConnection writable = engine.CreateConnection(engine.BuildConnectionString(PostgresFixture.ConnectionString!, null, readOnly: false, limits)))
+            {
+                await writable.OpenAsync();
+                McpException explain = await Assert.ThrowsAsync<McpException>(() => engine.ExplainAsync(writable, text, analyze: true, readOnly: false, options, formatter, None));
+                Assert.Equal(PostgresEngine.MoreThanOneStatement, explain.Message);
+            }
+
+            Assert.Equal(3L, await _db.ScalarAsync($"SELECT count(*) FROM {S}.items"));
+        }
+    }
+
+    /// <summary>What the read check calls one read reaches the server as that one statement and nothing more:
+    /// current_query() returns the text of the statement the server is running.</summary>
+    [PostgresFact]
+    public async Task A_read_reaches_the_server_as_the_one_statement_the_check_read()
+    {
+        string text = await _db.Runner.ExecuteQueryAsync("pg-ro", "SELECT current_query() AS q; -- a note after it\n", null, null, null, null, None);
+        string single = await _db.Runner.ExecuteQueryAsync("pg-ro", "SELECT current_query() AS q -- its own note", null, null, null, null, None);
+
+        Assert.Contains("| SELECT current_query() AS q |", text);
+        Assert.DoesNotContain("a note after it", text);
+        Assert.Contains("| SELECT current_query() AS q -- its own note |", single);
+    }
+
+    [PostgresFact]
+    public async Task A_read_only_connection_still_runs_reads_that_use_the_lexing_edges()
+    {
+        string text = await _db.Runner.ExecuteQueryAsync(
+            "pg-ro",
+            "SELECT E'a'\n'\\'b' AS e, $·$x;y$·$ AS d, '{a}'::text[] <@ $${a}$$ AS c, 1 AS n -- note\r",
+            null, null, null, null, None);
+
+        Assert.True(text.Contains("| a'b | x;y | true | 1 |", StringComparison.OrdinalIgnoreCase), text);
     }
 
     [PostgresFact]

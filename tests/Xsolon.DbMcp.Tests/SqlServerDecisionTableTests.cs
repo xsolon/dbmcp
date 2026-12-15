@@ -117,4 +117,46 @@ public class SqlServerDecisionTableTests
         Assert.Contains("with analyze the statement runs", ex.Message);
         Assert.Equal(["EXPLAIN ANALYZE SELECT * FROM dbo.t"], engine.Executed);
     }
+
+    /// <summary>The reviewer's SQL Server texts. Before 1.3.4 a read-only connection ran each of them.</summary>
+    [Theory]
+    [InlineData("SELECT 1 --\r COMMIT DELETE FROM dbo.rv_t WHERE id = 1", "holds COMMIT")]
+    [InlineData("SELECT 1; UPDATE #a SET id = 98 FROM dbo.rv_t AS #a WHERE #a.id = 3; SELECT id FROM dbo.rv_t", "holds UPDATE #a with a FROM clause")]
+    [InlineData("SELECT 1; DELETE #a FROM dbo.rv_t AS #a WHERE #a.id = 3; SELECT id FROM dbo.rv_t", "holds DELETE #a with a FROM clause")]
+    [InlineData("WITH #c AS (SELECT * FROM dbo.rv_t) DELETE FROM #c WHERE id = 1", "holds DELETE #c, which may name")]
+    public async Task The_review_texts_are_refused_before_anything_is_opened(string query, string reason)
+    {
+        var (runner, engine) = Runner();
+
+        McpException ex = await Assert.ThrowsAsync<McpException>(() =>
+            runner.ExecuteQueryAsync("sql-prod", query, null, null, null, null, CancellationToken.None));
+
+        Assert.StartsWith("Refused, and nothing was sent: connection 'sql-prod'", ex.Message);
+        Assert.Contains("this query " + reason, ex.Message);
+        Assert.Equal(0, engine.CreateConnectionCalls);
+    }
+
+    [Theory]
+    [InlineData("sql-prod")]
+    [InlineData("sql-dev")]
+    public async Task SET_PARSEONLY_after_a_lone_CR_is_refused_on_every_connection(string connection)
+    {
+        var (runner, engine) = Runner();
+
+        McpException ex = await Assert.ThrowsAsync<McpException>(() =>
+            runner.ExecuteQueryAsync(connection, "SELECT 1 --\r SET PARSEONLY ON", null, null, null, null, CancellationToken.None));
+
+        Assert.Contains("SET PARSEONLY is refused on every connection", ex.Message);
+        Assert.Equal(0, engine.CreateConnectionCalls);
+    }
+
+    [Fact]
+    public async Task A_read_only_connection_sends_a_read_batch_whole()
+    {
+        var (runner, engine) = Runner();
+
+        await runner.ExecuteQueryAsync("sql-prod", "DECLARE @x int = 1; SELECT @x; -- note", null, null, null, null, CancellationToken.None);
+
+        Assert.Equal(["DECLARE @x int = 1; SELECT @x; -- note"], engine.Executed);
+    }
 }

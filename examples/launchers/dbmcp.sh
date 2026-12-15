@@ -29,11 +29,29 @@ secret() {
   esac
 }
 
-# The variables' names hold hyphens, which `export` refuses, so `env` sets them. If a string isn't saved, its variable
-# stays empty. dbmcp still starts, and shows that connection as unavailable, with the reason.
-set --
+# The variables' names hold hyphens, which `export` refuses, so `env` sets them. A string on env's command line would
+# show in the process list, so each string goes to env in a variable of its own, DBMCP_LAUNCHER_1 and on. env -S copies
+# it to its real name and removes the temporary one. If a string isn't saved, its variable stays empty. dbmcp still
+# starts, and shows that connection as unavailable, with the reason.
+if ! env -S true >/dev/null 2>&1; then
+  echo "dbmcp launcher: this system's env has no -S option, and the launcher needs it to keep connection strings out of the process list. env from GNU coreutils 8.30 or later has it, and so does env on macOS and BSD." >&2
+  exit 1
+fi
+
+unsets=""
+assignments=""
+n=0
 for name in $CONNECTIONS; do
-  set -- "$@" "DBMCP_Connections__${name}__ConnectionString=$(secret "$name")"
+  case "$name" in
+    [a-z]*[!a-z0-9-]* | [!a-z]*)
+      echo "dbmcp launcher: '$name' in CONNECTIONS is no connection name. A name starts with a lowercase letter and holds only lowercase letters, digits and hyphens." >&2
+      exit 1
+      ;;
+  esac
+  n=$((n + 1))
+  export "DBMCP_LAUNCHER_$n=$(secret "$name")"
+  unsets="$unsets -u DBMCP_LAUNCHER_$n"
+  assignments="$assignments DBMCP_Connections__${name}__ConnectionString=\${DBMCP_LAUNCHER_$n}"
 done
 
-exec env "$@" "$dbmcp" serve --settings "$folder/settings.jsonc"
+exec env -S "$unsets$assignments" "$dbmcp" serve --settings "$folder/settings.jsonc"

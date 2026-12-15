@@ -302,8 +302,14 @@ internal sealed class PostgresEngine : IDbEngine
             OutputBuilder output = formatter.NewOutput();
             int sets;
             int affected;
-            await using (var command = new NpgsqlCommand(query, npgsql, transaction) { CommandTimeout = options.TimeoutSeconds })
-            await using (NpgsqlDataReader reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false))
+
+            // A read-only connection's text is the one statement the read check found, and goes as one statement.
+            // Elsewhere Npgsql splits the text at each ';' it reads and runs every statement.
+            await using (NpgsqlBatch? one = readOnly ? OneStatement(npgsql, transaction!, query, options.TimeoutSeconds) : null)
+            await using (NpgsqlCommand? all = readOnly ? null : new NpgsqlCommand(query, npgsql) { CommandTimeout = options.TimeoutSeconds })
+            await using (NpgsqlDataReader reader = one is not null
+                ? await ExecuteOneAsync(one, cancellationToken).ConfigureAwait(false)
+                : await all!.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false))
             {
                 sets = await formatter.WriteResultSetsAsync(reader, options, output, cancellationToken).ConfigureAwait(false);
                 await reader.CloseAsync().ConfigureAwait(false);
@@ -312,7 +318,7 @@ internal sealed class PostgresEngine : IDbEngine
 
             if (transaction is not null)
             {
-                await transaction.RollbackAsync(cancellationToken).ConfigureAwait(false);
+                await RollBackAsync(transaction, cancellationToken).ConfigureAwait(false);
             }
 
             if (affected >= 0)
@@ -356,12 +362,13 @@ internal sealed class PostgresEngine : IDbEngine
         string text = (analyze ? "EXPLAIN (ANALYZE, BUFFERS, FORMAT TEXT) " : "EXPLAIN (FORMAT TEXT) ") + statement;
 
         // Always in a transaction that is rolled back: with analyze the statement runs, and nothing it does stays.
+        // The statement goes as one statement of the protocol, so a server that reads a second one in it refuses it.
         await using NpgsqlTransaction transaction = readOnly
             ? await BeginReadOnlyAsync(npgsql, cancellationToken).ConfigureAwait(false)
             : await npgsql.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
         var lines = new List<string>();
-        await using (var command = new NpgsqlCommand(text, npgsql, transaction) { CommandTimeout = options.TimeoutSeconds })
-        await using (NpgsqlDataReader reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false))
+        await using (NpgsqlBatch one = OneStatement(npgsql, transaction, text, options.TimeoutSeconds))
+        await using (NpgsqlDataReader reader = await ExecuteOneAsync(one, cancellationToken).ConfigureAwait(false))
         {
             while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
             {
@@ -369,7 +376,7 @@ internal sealed class PostgresEngine : IDbEngine
             }
         }
 
-        await transaction.RollbackAsync(cancellationToken).ConfigureAwait(false);
+        await RollBackAsync(transaction, cancellationToken).ConfigureAwait(false);
 
         OutputBuilder output = formatter.NewOutput();
         output.TryAppendLine(analyze
@@ -552,6 +559,61 @@ internal sealed class PostgresEngine : IDbEngine
 
     private Task<string?> ScalarAsync(DbConnection connection, SqlQuery query, ExecuteOptions options, CancellationToken cancellationToken) =>
         CatalogReader.ScalarAsync(this, connection, query, options, cancellationToken);
+
+    /// <summary>The reply when the server reads more than one statement in text sent as one.</summary>
+    internal const string MoreThanOneStatement =
+        "The server refused the text, and none of it ran. Postgres reads more than one statement in it, where dbmcp's " +
+        "read check reads one. Send one statement per call.";
+
+    /// <summary>The reply when a statement ended dbmcp's own transaction, which its rollback then can't reach.</summary>
+    internal const string TransactionEnded =
+        "The statement ended dbmcp's transaction before dbmcp could roll it back. What it did may have been committed.";
+
+    /// <summary>
+    /// One statement as one statement of the extended protocol: a batch of one command, whose text goes in a single
+    /// Parse message as it is. Npgsql 11 splits an NpgsqlCommand's text at each <c>;</c> its own parser reads, and
+    /// sends each piece, so a <c>;</c> that dbmcp reads inside a comment or string could still separate statements. A
+    /// batch command with no parameters it sends whole, and the server refuses a Parse that holds more than one
+    /// statement (SQLSTATE 42601), before any of it runs.
+    /// </summary>
+    internal static NpgsqlBatch OneStatement(NpgsqlConnection connection, NpgsqlTransaction transaction, string statement, int timeoutSeconds)
+    {
+        var batch = new NpgsqlBatch(connection, transaction) { Timeout = timeoutSeconds };
+        batch.BatchCommands.Add(new NpgsqlBatchCommand(statement));
+        return batch;
+    }
+
+    private static async Task<NpgsqlDataReader> ExecuteOneAsync(NpgsqlBatch batch, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await batch.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (PostgresException ex) when (IsMoreThanOneStatement(ex))
+        {
+            throw new McpException(MoreThanOneStatement);
+        }
+    }
+
+    /// <summary>"cannot insert multiple commands into a prepared statement": a syntax error that exec_parse_message
+    /// raises for a Parse whose text holds more than one statement. The routine names it whatever the server's
+    /// language.</summary>
+    internal static bool IsMoreThanOneStatement(PostgresException exception) =>
+        exception.SqlState == "42601" &&
+        (exception.Routine == "exec_parse_message" || exception.MessageText.Contains("multiple commands", StringComparison.Ordinal));
+
+    /// <summary>Rolls back dbmcp's own transaction. One the statement already ended is said so, not failed on.</summary>
+    private static async Task RollBackAsync(NpgsqlTransaction transaction, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await transaction.RollbackAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (InvalidOperationException)
+        {
+            throw new McpException(TransactionEnded);
+        }
+    }
 
     private static async Task<NpgsqlTransaction> BeginReadOnlyAsync(NpgsqlConnection connection, CancellationToken cancellationToken)
     {

@@ -17,7 +17,9 @@ planted in text it read.
 - **The read-only check is not a security boundary.** On a `ReadOnly` connection the server refuses anything its
   check doesn't read as a read, and runs the rest in a transaction it rolls back. The check reads the text, not what
   the server will do. A function called from a `SELECT` can write, and some effects outlast a rollback, such as taking
-  the next value of a SQL Server sequence. The check stops an agent's honest mistakes, not a determined one.
+  the next value of a SQL Server sequence. The check stops an agent's honest mistakes, not a determined one. On
+  Postgres the server sends a read-only call's statement as one statement of the protocol, so Postgres itself refuses
+  text that holds a second one.
 - **The database login is the boundary.** Every connection runs with its login's own rights, production included.
   Give an agent a login with no more rights than you want it to have. On production, use a read-only role or login,
   and where you can, one that sees only the data it needs.

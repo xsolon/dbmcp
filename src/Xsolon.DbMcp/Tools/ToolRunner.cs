@@ -89,6 +89,7 @@ internal sealed class ToolRunner
         RegisteredConnection cx = _registry.Get(connection);
         RequireText(query, "query");
         RefuseOnEveryConnection(cx, query, forExplainAnalyze: false);
+        string sent = query;
         if (cx.ReadOnly)
         {
             // Refused before anything is opened, let alone sent.
@@ -97,6 +98,14 @@ internal sealed class ToolRunner
             {
                 throw new McpException(Refusal(cx, database, $"this query {classification.Reason}"));
             }
+
+            // On Postgres a read is one statement, and only that statement goes: what the check read as white space
+            // and comments after its ';' never reaches the server. The engine sends it as one statement of the
+            // protocol, so a server that reads a second one in it refuses the text.
+            if (cx.Engine.Dialect == SqlDialect.Postgres)
+            {
+                sent = query[..classification.StatementEnd];
+            }
         }
 
         ExecuteOptions options = Options(maxRows, maxCellLength, timeoutSeconds);
@@ -104,7 +113,7 @@ internal sealed class ToolRunner
         {
             string? target = await call.ResolveDatabaseAsync(database, required: true, token).ConfigureAwait(false);
             await using DbConnection open = await call.OpenAsync(target, token).ConfigureAwait(false);
-            return await call.Engine.ExecuteAsync(open, query, cx.ReadOnly, options, _formatter, token).ConfigureAwait(false);
+            return await call.Engine.ExecuteAsync(open, sent, cx.ReadOnly, options, _formatter, token).ConfigureAwait(false);
         }, cancellationToken).ConfigureAwait(false);
     }
 
@@ -152,7 +161,9 @@ internal sealed class ToolRunner
 
         if (!classification.IsSingleStatement)
         {
-            // Npgsql sends every ;-separated statement: EXPLAIN would plan the first and run the rest.
+            // A command's text goes as several statements, so EXPLAIN would plan the first and run the rest. Only the
+            // statement goes, and on Postgres as one statement of the protocol, so a server that reads a second one in
+            // it refuses the text.
             throw new McpException("explain_query takes one statement, and this text holds more than one. Nothing was sent.");
         }
 

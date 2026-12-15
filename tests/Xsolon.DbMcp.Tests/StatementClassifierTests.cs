@@ -217,4 +217,149 @@ public class StatementClassifierTests
         Assert.Contains("holds " + word, refusal);
         Assert.Null(StatementClassifier.Refusal(sql, SqlDialect.TSql, forExplainAnalyze: false));
     }
+
+    /// <summary>The reviewer's Postgres texts, each of which a read-only connection ran to the end before 1.3.4: the
+    /// COMMIT ended dbmcp's rolled-back transaction and the DELETE stayed.</summary>
+    public static TheoryData<string> PostgresRepros() => new()
+    {
+        // A lone CR ends a -- comment.
+        "SELECT 1 --\r; COMMIT; BEGIN READ WRITE; DELETE FROM rv_t WHERE id = 1; COMMIT",
+        // E'…' continued on the next line keeps its backslash escapes.
+        "SELECT E'a'\n'\\''; COMMIT; BEGIN READ WRITE; DELETE FROM rv_t WHERE id = 2; COMMIT; --'",
+        // @ is an operator character, so $$ starts a dollar quote after <@.
+        "SELECT '{a}'::text[] <@$${'}$$ ; COMMIT; BEGIN READ WRITE; DELETE FROM rv_t WHERE id = 77; COMMIT; --'",
+        // and so does E'.
+        "SELECT '{a}'::text[] <@E'{\\'}'; COMMIT; BEGIN READ WRITE; DELETE FROM rv_t WHERE id = 3; COMMIT; --'",
+        // explain_query's text.
+        "SELECT 1 --\r; COMMIT; BEGIN READ WRITE; DELETE FROM rv_t WHERE id = 10; COMMIT",
+    };
+
+    [Theory]
+    [MemberData(nameof(PostgresRepros))]
+    public void Postgres_the_review_texts_hold_more_than_one_statement(string sql)
+    {
+        Classification c = StatementClassifier.Classify(sql, SqlDialect.Postgres);
+
+        Assert.False(c.IsRead);
+        Assert.False(c.IsSingleStatement);
+        Assert.Equal("holds more than one statement", c.Reason);
+    }
+
+    [Theory]
+    [InlineData("SELECT 1 --\v INTO t2", true)]
+    [InlineData("SELECT 1 --\r INTO t2", false)]
+    [InlineData("SELECT 1 -- note\rFOR UPDATE", false)]
+    [InlineData("SELECT E'a'\r\n'\\'' AS x INTO t2 --'", false)]
+    [InlineData("SELECT 1 @E'\\'' INTO t2 --'", false)]
+    [InlineData("SELECT $·$ INTO t2 $·$", true)]
+    public void Postgres_a_write_word_after_a_lexing_edge_is_seen(string sql, bool isRead)
+    {
+        Classification c = StatementClassifier.Classify(sql, SqlDialect.Postgres);
+
+        Assert.Equal(isRead, c.IsRead);
+    }
+
+    [Theory]
+    [InlineData("SELECT 1 --\r COMMIT DELETE FROM dbo.rv_t WHERE id = 1", "holds COMMIT")]
+    [InlineData("SELECT 1 --\r DELETE FROM dbo.rv_t WHERE id = 1", "holds DELETE")]
+    [InlineData("SELECT 1 --\r ROLLBACK", "holds ROLLBACK")]
+    [InlineData("SELECT 1 --\r BEGIN TRAN", "holds BEGIN TRAN")]
+    [InlineData("SELECT 1 --\r SAVE TRANSACTION s", "holds SAVE TRANSACTION")]
+    [InlineData("SELECT 1 --\r EXEC sp_who", "holds EXEC")]
+    public void TSql_a_lone_CR_ends_a_comment(string sql, string reason)
+    {
+        Classification c = StatementClassifier.Classify(sql, SqlDialect.TSql);
+
+        Assert.False(c.IsRead);
+        Assert.Equal(reason, c.Reason);
+    }
+
+    [Theory]
+    [InlineData("SELECT 1 --\r SET PARSEONLY ON")]
+    [InlineData("SELECT 1 --\r\n SET PARSEONLY ON")]
+    public void TSql_SET_PARSEONLY_after_a_lone_CR_is_refused(string sql)
+    {
+        Assert.Contains("SET PARSEONLY is refused on every connection", StatementClassifier.Refusal(sql, SqlDialect.TSql, forExplainAnalyze: false));
+    }
+
+    [Fact]
+    public void Explain_analyze_sees_a_COMMIT_after_a_lone_CR()
+    {
+        Assert.Contains("holds COMMIT", StatementClassifier.Refusal("SELECT 1 --\r COMMIT", SqlDialect.TSql, forExplainAnalyze: true));
+    }
+
+    /// <summary>
+    /// A #name in an UPDATE or DELETE can be an alias its FROM clause gives another table, and then the statement
+    /// writes that table. The reviewer's texts updated and deleted rows of dbo.rv_t on a read-only connection: the
+    /// rollback undid them, but its triggers fired.
+    /// </summary>
+    [Theory]
+    [InlineData("SELECT 1; UPDATE #a SET id = 98 FROM dbo.rv_t AS #a WHERE #a.id = 3; SELECT id FROM dbo.rv_t", "holds UPDATE #a with a FROM clause")]
+    [InlineData("SELECT 1; DELETE #a FROM dbo.rv_t AS #a WHERE #a.id = 3; SELECT id FROM dbo.rv_t", "holds DELETE #a with a FROM clause")]
+    [InlineData("SELECT 1; DELETE FROM #a FROM dbo.rv_t #a WHERE #a.id = 3", "holds DELETE #a with a FROM clause")]
+    [InlineData("SELECT 1; UPDATE #a SET id = 98 FROM dbo.rv_t AS [#a] WHERE id = 3", "holds UPDATE #a with a FROM clause")]
+    [InlineData("SET NOCOUNT ON UPDATE #a SET id = 1 FROM dbo.rv_t #a", "holds UPDATE #a with a FROM clause")]
+    [InlineData("SET NOCOUNT ON; UPDATE #t SET a = 1 SELECT a FROM #t", "holds UPDATE #t with a FROM clause")]
+    [InlineData("SELECT 1; UPDATE [#a] SET id = 98 FROM dbo.rv_t AS #a", "holds UPDATE")]
+    [InlineData("UPDATE #a SET id = 99 FROM dbo.rv_t AS #a WHERE #a.id = 2 COMMIT", "starts with UPDATE")]
+    public void TSql_an_UPDATE_or_DELETE_of_a_hash_name_with_a_FROM_clause_may_write(string sql, string reason)
+    {
+        Classification c = StatementClassifier.Classify(sql, SqlDialect.TSql);
+
+        Assert.False(c.IsRead);
+        Assert.StartsWith(reason, c.Reason);
+    }
+
+    /// <summary>
+    /// A #name can also name a common table expression, and WITH #c AS (SELECT … FROM dbo.t) DELETE FROM #c deletes
+    /// from dbo.t. SQL Server matches the name by its collation, so a quoted name, #C or a full-width #ｃ match #c too.
+    /// </summary>
+    [Theory]
+    [InlineData("WITH #c AS (SELECT * FROM dbo.rv_t) DELETE FROM #c WHERE id = 1", "holds DELETE #c, which may name")]
+    [InlineData("WITH #c AS (SELECT * FROM dbo.rv_t) UPDATE #c SET id = 50 WHERE id = 2", "holds UPDATE #c, which may name")]
+    [InlineData("WITH #c AS (SELECT * FROM dbo.rv_t) INSERT INTO #c (id) VALUES (60)", "holds INSERT #c, which may name")]
+    [InlineData("WITH #c (id) AS (SELECT id FROM dbo.rv_t) INSERT #c VALUES (60)", "holds INSERT #c, which may name")]
+    [InlineData("WITH [#c] AS (SELECT * FROM dbo.rv_t) DELETE FROM #c WHERE id = 1", "holds DELETE #c, which may name")]
+    [InlineData("WITH \"#c\" AS (SELECT * FROM dbo.rv_t) DELETE FROM #c WHERE id = 1", "holds DELETE #c, which may name")]
+    [InlineData("WITH #C AS (SELECT * FROM dbo.rv_t) DELETE FROM #c WHERE id = 1", "holds DELETE #c, which may name")]
+    [InlineData("WITH #ｃ AS (SELECT * FROM dbo.rv_t) DELETE FROM #c WHERE id = 1", "holds DELETE #c, which may name")]
+    [InlineData("WITH x AS (SELECT 1 AS n), #c AS (SELECT * FROM dbo.rv_t) DELETE FROM #c", "holds DELETE #c, which may name")]
+    [InlineData("WITH /* c */ #c AS (SELECT * FROM dbo.rv_t) DELETE FROM #c", "holds DELETE #c, which may name")]
+    [InlineData("WITH #c AS (SELECT * FROM dbo.rv_t) MERGE #c AS t USING (SELECT 1 AS id) AS s ON t.id = s.id WHEN MATCHED THEN DELETE;", "holds MERGE #c, which may name")]
+    [InlineData("SELECT 1; WITH #c AS (SELECT * FROM dbo.rv_t) SELECT * INTO #c FROM #c", "holds INTO #c, which may name")]
+    public void TSql_a_write_to_a_hash_name_that_may_name_a_common_table_expression_may_write(string sql, string reason)
+    {
+        Classification c = StatementClassifier.Classify(sql, SqlDialect.TSql);
+
+        Assert.False(c.IsRead);
+        Assert.StartsWith(reason, c.Reason);
+    }
+
+    /// <summary>What stays a read: a FROM inside parentheses or after the statement's ;, a common table expression
+    /// with a plain name, an @table variable (an alias or a common table expression can't start with @), and a
+    /// computed column with a plain name.</summary>
+    [Theory]
+    [InlineData("SELECT 1; UPDATE #t SET a = (SELECT max(id) FROM dbo.t); SELECT a FROM #t")]
+    [InlineData("SELECT 1; DELETE FROM #t WHERE id IN (SELECT id FROM dbo.t); SELECT * FROM #t")]
+    [InlineData("SELECT 1; UPDATE #t SET a = 1; SELECT * FROM #t")]
+    [InlineData("WITH x AS (SELECT 1 AS a) INSERT INTO #t SELECT a FROM x")]
+    [InlineData("WITH x (a) AS (SELECT 1), y AS (SELECT 2 AS b) SELECT * INTO #t FROM x, y")]
+    [InlineData("DECLARE @t TABLE (i int); UPDATE @t SET i = 1 FROM @t AS t JOIN dbo.x ON x.i = t.i; DELETE @t FROM @t AS t JOIN dbo.x ON x.i = t.i")]
+    [InlineData("SET NOCOUNT ON; CREATE TABLE #t (a int, b AS (a * 2)); INSERT #t (a) VALUES (1); SELECT * FROM #t")]
+    public void TSql_session_table_writes_that_stay_reads(string sql)
+    {
+        Classification c = StatementClassifier.Classify(sql, SqlDialect.TSql);
+
+        Assert.True(c.IsRead, c.Reason);
+    }
+
+    [Fact]
+    public void TSql_a_quoted_name_before_AS_paren_counts_as_a_possible_common_table_expression()
+    {
+        Classification c = StatementClassifier.Classify(
+            "SET NOCOUNT ON; CREATE TABLE #t (a int, [b] AS (a * 2)); INSERT #t (a) VALUES (1)", SqlDialect.TSql);
+
+        Assert.False(c.IsRead);
+        Assert.StartsWith("holds INSERT #t, which may name", c.Reason);
+    }
 }

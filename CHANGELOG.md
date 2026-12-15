@@ -3,6 +3,35 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.4] - 2026-12-15
+
+### Security
+
+- A `ReadOnly` connection could commit a write. The read check read some text differently from the engine, so it saw
+  one read where the engine saw more statements, and one of them could end the rolled-back transaction. The check now
+  reads comments, strings and names as each engine does. A carriage return ends a `--` comment on both engines. On
+  Postgres an `E'…'` string keeps its backslash escapes across a continued line, and `#` and `@` are operator
+  characters, so a quote may follow them.
+- On Postgres a read-only call sends only the statement the check read, as one statement of the protocol, and so does
+  `explain_query` on every connection. Postgres refuses text that holds more than one statement there, and nothing
+  runs.
+- On SQL Server a write to a `#name` stays exempt only where the name is a temp table. An `UPDATE #t` or `DELETE #t`
+  with a `FROM` clause counts as a write, because `#t` can be another table's alias there. A write to a `#name` also
+  counts as a write when the batch may define a common table expression with a quoted name or a `#name`.
+- On SQL Server a read-only batch that ends dbmcp's transaction fails, and the error says that what the batch did may
+  have been committed. Before, the reply said that nothing the batch did stayed.
+- The macOS and Linux launcher gives the connection strings to dbmcp in the environment only. Before, they were on
+  `env`'s command line, where the process list showed them while dbmcp started. The launcher now needs an `env` with
+  the `-S` option.
+
+### Tests
+
+- Unit tests pin how each dialect reads comments, strings, dollar quotes and names, the reported texts on both
+  engines, and that a read-only Postgres call sends only its statement.
+- Integration tests on both engines send each reported text to a read-only connection and check that the call is
+  refused and every row stays. Others send text the engine reads as more than one statement straight to the engine.
+  They check that Postgres refuses it, and that SQL Server reports a transaction the batch ended.
+
 ## [1.3.3] - 2026-12-15
 
 ### Fixed

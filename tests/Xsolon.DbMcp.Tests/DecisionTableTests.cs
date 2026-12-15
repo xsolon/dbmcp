@@ -112,6 +112,59 @@ public class DecisionTableTests
         Assert.Equal(["EXPLAIN SELECT ';' AS x"], engine.Executed);
     }
 
+    /// <summary>
+    /// A read-only connection sends the one statement the read check read, and nothing after its ';'. Whatever the
+    /// check took for white space or a comment there never reaches the server, and the engine sends the statement as
+    /// one statement of the protocol.
+    /// </summary>
+    [Theory]
+    [InlineData("SELECT * FROM t", "SELECT * FROM t")]
+    [InlineData("SELECT * FROM t;", "SELECT * FROM t")]
+    [InlineData("SELECT * FROM t;  -- note\n", "SELECT * FROM t")]
+    [InlineData("SELECT ';' AS x; /* ; DELETE FROM t */", "SELECT ';' AS x")]
+    [InlineData("SELECT 1 -- note", "SELECT 1 -- note")]
+    [InlineData("SELECT $$;$$ AS x;\r\n", "SELECT $$;$$ AS x")]
+    public async Task A_read_only_connection_sends_only_the_statement_it_read(string query, string sent)
+    {
+        var (runner, engine, _) = Fixtures.Runner(Settings);
+
+        await runner.ExecuteQueryAsync("prod", query, null, null, null, null, CancellationToken.None);
+
+        Assert.Equal([sent], engine.Executed);
+        Assert.Equal([true], engine.ExecutedReadOnly);
+    }
+
+    [Fact]
+    public async Task Any_other_connection_sends_the_text_as_given()
+    {
+        var (runner, engine, _) = Fixtures.Runner(Settings);
+
+        await runner.ExecuteQueryAsync("dev", "SELECT 1; SELECT 2; -- note", null, null, null, null, CancellationToken.None);
+
+        Assert.Equal(["SELECT 1; SELECT 2; -- note"], engine.Executed);
+    }
+
+    [Theory]
+    [MemberData(nameof(StatementClassifierTests.PostgresRepros), MemberType = typeof(StatementClassifierTests))]
+    public async Task The_review_texts_are_refused_before_anything_is_opened(string query)
+    {
+        var (runner, engine, _) = Fixtures.Runner(Settings);
+
+        McpException execute = await Assert.ThrowsAsync<McpException>(() =>
+            runner.ExecuteQueryAsync("prod", query, null, null, null, null, CancellationToken.None));
+        McpException explain = await Assert.ThrowsAsync<McpException>(() =>
+            runner.ExplainQueryAsync("prod", query, null, null, CancellationToken.None));
+        McpException explainElsewhere = await Assert.ThrowsAsync<McpException>(() =>
+            runner.ExplainQueryAsync("dev", query, null, null, CancellationToken.None));
+
+        Assert.StartsWith("Refused, and nothing was sent: connection 'prod'", execute.Message);
+        Assert.Contains("holds more than one statement", execute.Message);
+        Assert.Contains("takes one statement", explain.Message);
+        Assert.Contains("takes one statement", explainElsewhere.Message);
+        Assert.Equal(0, engine.CreateConnectionCalls);
+        Assert.Empty(engine.Executed);
+    }
+
     [Theory]
     [InlineData("")]
     [InlineData("   ")]

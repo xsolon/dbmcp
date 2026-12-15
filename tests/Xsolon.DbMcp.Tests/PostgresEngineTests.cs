@@ -173,6 +173,36 @@ public class PostgresEngineTests
         Assert.Equal(5001, command.Parameters.Single(p => p.ParameterName == "limit").Value);
     }
 
+    /// <summary>A read-only statement goes as a batch of one command, its text as it is: Npgsql sends a batch command
+    /// whole, in one Parse message, where it splits a command's text at each ';' its own parser reads.</summary>
+    [Fact]
+    public void One_statement_is_a_batch_of_one_command_with_the_text_unchanged()
+    {
+        const string statement = "SELECT 1 --\r; COMMIT";
+        using var connection = new NpgsqlConnection();
+
+        using NpgsqlBatch batch = PostgresEngine.OneStatement(connection, null!, statement, 42);
+
+        Assert.Equal(1, batch.BatchCommands.Count);
+        NpgsqlBatchCommand only = batch.BatchCommands[0];
+        Assert.Equal(statement, only.CommandText);
+        Assert.Empty(only.Parameters);
+        Assert.Equal(42, batch.Timeout);
+    }
+
+    [Theory]
+    [InlineData("42601", "cannot insert multiple commands into a prepared statement", "exec_parse_message", true)]
+    [InlineData("42601", "no se puede insertar múltiples órdenes en una sentencia preparada", "exec_parse_message", true)]
+    [InlineData("42601", "cannot insert multiple commands into a prepared statement", null, true)]
+    [InlineData("42601", "syntax error at or near \"SELEC\"", "scanner_yyerror", false)]
+    [InlineData("25P02", "current transaction is aborted, commands ignored until end of transaction block", "exec_parse_message", false)]
+    public void More_than_one_statement_in_a_parse_is_recognised_in_any_language(string sqlState, string message, string? routine, bool expected)
+    {
+        var exception = new PostgresException(message, "ERROR", "ERROR", sqlState, null, null, 0, 0, null, null, null, null, null, null, null, null, null, routine);
+
+        Assert.Equal(expected, PostgresEngine.IsMoreThanOneStatement(exception));
+    }
+
     [Fact]
     public void A_missing_filter_is_a_typed_null()
     {

@@ -245,9 +245,15 @@ internal sealed class SqlServerEngine : IDbEngine
                 affected = reader.RecordsAffected;
             }
 
-            string? ending = transaction is not null
-                ? await RollBackAsync(transaction, cancellationToken).ConfigureAwait(false)
-                : await CloseOutTransactionAsync(sql, options, cancellationToken).ConfigureAwait(false);
+            string? ending = null;
+            if (transaction is not null)
+            {
+                await RollBackAsync(transaction, cancellationToken).ConfigureAwait(false);
+            }
+            else
+            {
+                ending = await CloseOutTransactionAsync(sql, options, cancellationToken).ConfigureAwait(false);
+            }
 
             if (affected >= 0)
             {
@@ -559,16 +565,11 @@ internal sealed class SqlServerEngine : IDbEngine
             while (await reader.NextResultAsync(cancellationToken).ConfigureAwait(false));
         }
 
-        string? ending = await RollBackAsync(transaction, cancellationToken).ConfigureAwait(false);
+        await RollBackAsync(transaction, cancellationToken).ConfigureAwait(false);
 
         OutputBuilder output = formatter.NewOutput();
         output.TryAppendLine("Plan from SET STATISTICS PROFILE: the statement ran inside a transaction that was rolled back.");
         WritePlan(output, ["Rows", "Executes", "StmtText", "EstimateRows", "TotalSubtreeCost"], rows, cut, options, formatter);
-        if (ending is not null)
-        {
-            CatalogReader.AppendLineOrNote(output, ending);
-        }
-
         return output.ToString();
     }
 
@@ -640,23 +641,46 @@ internal sealed class SqlServerEngine : IDbEngine
         await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
 
-    /// <summary>Rolls back the call's own transaction. If the batch's own error already ended it (XACT_ABORT, a severe
-    /// error), says so instead.</summary>
-    private static async Task<string?> RollBackAsync(SqlTransaction transaction, CancellationToken cancellationToken)
+    /// <summary>The reply when a batch ended the transaction dbmcp runs it in. A batch that the server rolls back for an
+    /// error fails with that error before this point, so a batch that gets here ended the transaction with a COMMIT or
+    /// ROLLBACK of its own, and what it did may stay.</summary>
+    internal const string TransactionEnded =
+        "The batch ended dbmcp's transaction before dbmcp could roll it back. What the batch did may have been committed.";
+
+    /// <summary>
+    /// Rolls back the call's own transaction. If the batch ended it, SqlClient has let go of it (its Connection is
+    /// null), or the session holds no transaction, and the call fails with <see cref="TransactionEnded"/>: what the batch
+    /// did after that point ran in autocommit, and a COMMIT kept what came before.
+    /// </summary>
+    private static async Task RollBackAsync(SqlTransaction transaction, CancellationToken cancellationToken)
     {
-        if (transaction.Connection is null)
+        if (transaction.Connection is not SqlConnection connection || await TransactionCountAsync(connection, transaction, cancellationToken).ConfigureAwait(false) == 0)
         {
-            return "The batch's transaction had already ended (an error in it rolls it back); nothing it did stays.";
+            throw new McpException(TransactionEnded);
         }
 
         try
         {
             await transaction.RollbackAsync(cancellationToken).ConfigureAwait(false);
-            return null;
         }
         catch (InvalidOperationException)
         {
-            return "The batch's transaction had already ended (an error in it rolls it back); nothing it did stays.";
+            throw new McpException(TransactionEnded);
+        }
+    }
+
+    /// <summary>@@TRANCOUNT in the call's transaction, or null when the session can't say: a batch that left SET NOEXEC,
+    /// FMTONLY or SHOWPLAN on returns no count.</summary>
+    private static async Task<int?> TransactionCountAsync(SqlConnection connection, SqlTransaction transaction, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await using var check = new SqlCommand("SELECT @@TRANCOUNT", connection, transaction);
+            return await check.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is int count ? count : null;
+        }
+        catch (SqlException)
+        {
+            return null;
         }
     }
 

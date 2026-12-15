@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics.CodeAnalysis;
 using System.Linq;
 using System.Text.RegularExpressions;
 
@@ -62,6 +63,13 @@ internal static partial class StatementClassifier
     /// <summary>SET PARSEONLY in any form: refused on every connection.</summary>
     [GeneratedRegex(@"(?<![\w@#$])PARSEONLY(?![\w@#$])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex TSqlParseOnly();
+
+    /// <summary>A common table expression's definition, <c>WITH name [(columns)] AS (</c> or <c>, name … AS (</c>, with
+    /// its name. A name in brackets or double quotes is blank in stripped text, so the name comes back empty.</summary>
+    [GeneratedRegex(
+        @"(?:(?<![\w@#$])WITH|,)\s*(?<name>[\w@#$]*)\s*(?:\([^()]*\)\s*)?(?<![\w@#$])AS\s*\(",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex TSqlCommonTableExpression();
 
     public static Classification Classify(string text, SqlDialect dialect)
     {
@@ -165,11 +173,33 @@ internal static partial class StatementClassifier
             return $"holds {Normalize(phrase.Value)}";
         }
 
-        foreach (Match write in TSqlWriteWords().Matches(batch))
+        MatchCollection writes = TSqlWriteWords().Matches(batch);
+        if (writes.Count == 0)
         {
-            if (!TargetsSessionTable(batch, write))
+            return null;
+        }
+
+        // A #name can name a common table expression (WITH #c AS (SELECT … FROM dbo.t) DELETE FROM #c writes dbo.t),
+        // and the server compares that name by the collation, so #C and a full-width #ｃ match too. A batch that
+        // defines one whose name starts with # or is quoted gets no exemption at all.
+        bool cteMayBeSessionName = TSqlCommonTableExpression().Matches(batch).Any(m => !IsPlainName(m.Groups["name"].Value));
+        foreach (Match write in writes)
+        {
+            string word = write.Value.ToUpperInvariant();
+            if (!TargetsSessionTable(batch, write, out string? target, out int afterTarget))
             {
-                return $"holds {write.Value.ToUpperInvariant()}";
+                return $"holds {word}";
+            }
+
+            if (cteMayBeSessionName && word is "INSERT" or "UPDATE" or "DELETE" or "MERGE" or "INTO")
+            {
+                return $"holds {word} {target}, which may name one of the batch's common table expressions";
+            }
+
+            if (target[0] == '#' && word is "UPDATE" or "DELETE" && HasFromClause(batch, afterTarget))
+            {
+                return $"holds {word} {target} with a FROM clause, where {target} may be an alias of another table. " +
+                       "A FROM after the statement's ; doesn't count";
             }
         }
 
@@ -179,48 +209,92 @@ internal static partial class StatementClassifier
     /// <summary>
     /// Whether a write word acts on a #temp table or @table variable only: <c>SELECT … INTO #t</c>, <c>INSERT [INTO] #t</c>,
     /// <c>UPDATE #t</c>, <c>DELETE [FROM] #t</c>, <c>MERGE [INTO] #t</c>, <c>TRUNCATE TABLE #t</c>, <c>CREATE TABLE #t</c>,
-    /// <c>DROP TABLE [IF EXISTS] #t</c> (one table). Anything it can't read that way counts as a write.
+    /// <c>DROP TABLE [IF EXISTS] #t</c> (one table), which, and where the text goes on after it. Anything it can't read
+    /// that way counts as a write.
     /// </summary>
-    private static bool TargetsSessionTable(string batch, Match write)
+    private static bool TargetsSessionTable(string batch, Match write, [NotNullWhen(true)] out string? target, out int afterTarget)
     {
         int i = write.Index + write.Length;
-        string next = NextToken(batch, ref i);
-        switch (write.Value.ToUpperInvariant())
-        {
-            case "INTO":
-            case "UPDATE":
-                return IsSessionTable(next);
-            case "INSERT":
-            case "MERGE":
-                return IsSessionTable(Is(next, "INTO") ? NextToken(batch, ref i) : next);
-            case "DELETE":
-                return IsSessionTable(Is(next, "FROM") ? NextToken(batch, ref i) : next);
-            case "TRUNCATE":
-            case "CREATE":
-                return Is(next, "TABLE") && IsSessionTable(NextToken(batch, ref i));
-            case "DROP":
-                if (!Is(next, "TABLE"))
-                {
-                    return false;
-                }
+        target = SessionTarget(batch, write, ref i);
+        afterTarget = i;
+        return target is not null && IsSessionTable(target);
+    }
 
-                string target = NextToken(batch, ref i);
-                if (Is(target, "IF"))
-                {
-                    if (!Is(NextToken(batch, ref i), "EXISTS"))
+    private static string? SessionTarget(string batch, Match write, ref int i)
+    {
+        string next = NextToken(batch, ref i);
+        return write.Value.ToUpperInvariant() switch
+        {
+            "INTO" or "UPDATE" => next,
+            "INSERT" or "MERGE" => Is(next, "INTO") ? NextToken(batch, ref i) : next,
+            "DELETE" => Is(next, "FROM") ? NextToken(batch, ref i) : next,
+            "TRUNCATE" or "CREATE" => Is(next, "TABLE") ? NextToken(batch, ref i) : null,
+            "DROP" => Is(next, "TABLE") ? DropTarget(batch, ref i) : null,
+            _ => null,
+        };
+    }
+
+    /// <summary>The one table of DROP TABLE [IF EXISTS] …, or null. DROP TABLE #a, dbo.b drops a real table too.</summary>
+    private static string? DropTarget(string batch, ref int i)
+    {
+        string target = NextToken(batch, ref i);
+        if (Is(target, "IF"))
+        {
+            if (!Is(NextToken(batch, ref i), "EXISTS"))
+            {
+                return null;
+            }
+
+            target = NextToken(batch, ref i);
+        }
+
+        return NextIsComma(batch, i) ? null : target;
+    }
+
+    /// <summary>
+    /// Whether FROM follows, outside parentheses, before the statement's <c>;</c> or the end of the batch. UPDATE #a …
+    /// FROM dbo.t AS #a and DELETE #a FROM dbo.t AS #a write dbo.t, because the target names the alias. T-SQL needs no
+    /// <c>;</c> between statements, so a FROM of the next statement counts too, unless a <c>;</c> ends this one.
+    /// </summary>
+    private static bool HasFromClause(string batch, int from)
+    {
+        int depth = 0;
+        for (int i = from; i < batch.Length; i++)
+        {
+            switch (batch[i])
+            {
+                case '(':
+                    depth++;
+                    break;
+                case ')':
+                    if (--depth < 0)
                     {
                         return false;
                     }
 
-                    target = NextToken(batch, ref i);
-                }
+                    break;
+                case ';' when depth == 0:
+                    return false;
+                default:
+                    if (depth == 0 && IsWordAt(batch, i, "FROM"))
+                    {
+                        return true;
+                    }
 
-                // DROP TABLE #a, dbo.b drops a real table too.
-                return IsSessionTable(target) && !NextIsComma(batch, i);
-            default:
-                return false;
+                    break;
+            }
         }
+
+        return false;
     }
+
+    private static bool IsWordAt(string text, int i, string word) =>
+        string.Compare(text, i, word, 0, word.Length, StringComparison.OrdinalIgnoreCase) == 0 &&
+        (i == 0 || !SqlText.IsIdentifierChar(text[i - 1], SqlDialect.TSql)) &&
+        (i + word.Length >= text.Length || !SqlText.IsIdentifierChar(text[i + word.Length], SqlDialect.TSql));
+
+    /// <summary>A name with no quotes that starts with a letter or _, which no collation can match to a #name.</summary>
+    private static bool IsPlainName(string name) => name.Length > 0 && (char.IsLetter(name[0]) || name[0] == '_');
 
     /// <summary>The first name of the text, dots included (app.rename_item), after white space and any of
     /// <paramref name="skip"/>.</summary>
@@ -233,7 +307,7 @@ internal static partial class StatementClassifier
         }
 
         int start = i;
-        while (i < text.Length && (SqlText.IsIdentifierChar(text[i]) || text[i] == '.'))
+        while (i < text.Length && (SqlText.IsIdentifierChar(text[i], SqlDialect.TSql) || text[i] == '.'))
         {
             i++;
         }
@@ -250,7 +324,7 @@ internal static partial class StatementClassifier
         }
 
         int start = i;
-        while (i < text.Length && SqlText.IsIdentifierChar(text[i]))
+        while (i < text.Length && SqlText.IsIdentifierChar(text[i], SqlDialect.TSql))
         {
             i++;
         }
