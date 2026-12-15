@@ -33,7 +33,8 @@ public class RegistryTests
     }
 
     /// <summary>Npgsql 11 removed multiplexing and refuses its keyword with either value. No string can turn it on, so
-    /// the engine has nothing to force off.</summary>
+    /// the engine has nothing to force off. The reason names the keyword from dbmcp's list of removed ones, never by
+    /// quoting the string.</summary>
     [Theory]
     [InlineData("Multiplexing=true")]
     [InlineData("Multiplexing=false")]
@@ -44,7 +45,7 @@ public class RegistryTests
         RegisteredConnection connection = registry.Connections.Single();
         Assert.False(connection.IsAvailable);
         Assert.StartsWith("its connection string doesn't parse", connection.Problem);
-        Assert.Contains("multiplexing", connection.Problem);
+        Assert.Contains("part 3 names Multiplexing, which Npgsql 11 removed", connection.Problem);
     }
 
     [Fact]

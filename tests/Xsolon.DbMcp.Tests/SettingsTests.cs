@@ -166,6 +166,19 @@ public class SettingsTests
         Assert.Throws<SettingsException>(() => Fixtures.Parse(json));
     }
 
+    /// <summary>The JSON parser's own message quotes the character it stopped at, here the first of a password after
+    /// an unescaped quote.</summary>
+    [Fact]
+    public void A_file_that_isnt_json_is_fatal_and_named_by_place_without_quoting_it()
+    {
+        SettingsException ex = Assert.Throws<SettingsException>(() => Fixtures.Parse(
+            """{ "Connections": { "pg": { "Engine": "postgres", "ConnectionString": "Host=h;Password=ab"Zq7Kx9Wv" } } }"""));
+
+        Assert.StartsWith("the settings file isn't valid JSON at line 1, byte 90 of the line.", ex.Message);
+        Assert.DoesNotContain("'Z'", ex.Message);
+        Assert.DoesNotContain("zq7", ex.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
     [Fact]
     public void A_missing_file_is_fatal()
     {

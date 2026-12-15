@@ -84,9 +84,11 @@ internal sealed class ConnectionRegistry
                 }
                 catch (Exception ex) when (ex is not OutOfMemoryException)
                 {
-                    // A bad string costs its connection, never the server. The provider's message names the keyword,
-                    // not the value, so no secret reaches it.
-                    problem = $"its connection string doesn't parse: {ex.Message}";
+                    // A bad string costs its connection, never the server. The provider's message is never shown:
+                    // its parser quotes everything before a pair's '=' as the keyword, and in a pasted URI, or after a
+                    // password with an unquoted ';', that text is the password. The engine says what is wrong without
+                    // quoting the string.
+                    problem = "its connection string doesn't parse: " + ExplainParseFailure(engine, connection.ConnectionString!);
                 }
             }
 
@@ -100,6 +102,19 @@ internal sealed class ConnectionRegistry
     public IReadOnlyList<RegisteredConnection> Connections { get; }
 
     public LimitSettings Limits { get; }
+
+    /// <summary>The engine's reason, or a fixed one should explaining fail. Never an exception's message.</summary>
+    private static string ExplainParseFailure(IDbEngine engine, string configured)
+    {
+        try
+        {
+            return engine.ExplainParseFailure(configured);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            return ConnectionStringDiagnosis.NotPairs;
+        }
+    }
 
     /// <summary>The usable connection with this name; otherwise an error that says what to do.</summary>
     public RegisteredConnection Get(string? name)
@@ -117,7 +132,9 @@ internal sealed class ConnectionRegistry
 
         if (!connection.IsAvailable)
         {
-            throw new McpException($"connection '{connection.Name}' is unavailable: {connection.Problem}.");
+            // A reason may end in its own question mark ("Did you mean 'Username'?").
+            string end = connection.Problem!.EndsWith('?') ? "" : ".";
+            throw new McpException($"connection '{connection.Name}' is unavailable: {connection.Problem}{end}");
         }
 
         return connection;

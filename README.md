@@ -157,6 +157,7 @@ is unavailable. In Claude Code, `/mcp` shows the server's status. Claude Desktop
 | `export: … not a valid identifier` | The shell refuses a variable name with a hyphen in it. | Set the variable with `env "DBMCP_Connections__app-dev__ConnectionString=…" dbmcp serve …`, in the client's `env` block, or with a launcher. |
 | `Unexpected token '-dev'` in PowerShell | `$env:` ends the variable's name at the hyphen. | Put the name in braces, as in `${env:DBMCP_Connections__app-dev__ConnectionString} = '…'`. |
 | A connection is `unavailable: unknown setting '…'` | You misspelled a setting's name. | A connection takes `Engine`, `ConnectionString`, `ReadOnly` and `Description`. |
+| A connection is `unavailable: its connection string doesn't parse …` | The string isn't `Key=value` pairs separated by `;`. A pasted URI, such as `postgresql://user:password@host/db`, is the usual cause, and so is a value that holds an unquoted `;`. | Write the string as `Key=value` pairs, such as `Host=…;Username=…;Password=…` for Postgres or `Server=…;User ID=…;Password=…` for SQL Server. Quote a value that holds `;`, as in `Password='a;b'`. The reason names the part by its number and never quotes the string. |
 | A Postgres call fails because the role's connection limit is reached | Other sessions or clients hold the role's connections, up to its `CONNECTION LIMIT`. | The error says how to free a connection. [Connections and the rules](#connections-and-the-rules) has more. |
 | A long statement times out | A statement gets `CommandTimeoutSeconds`, 90 by default. | Ask the agent to pass `timeoutSeconds`, up to `CommandTimeoutCeilingSeconds`, 600 by default. |
 | A reply says it was cut, or values end with `…` | The reply reached an output limit. | Ask for fewer rows or columns, or have the agent pass `maxRows` and `maxCellLength`. [Limits](#limits) lists the limits. |
@@ -198,7 +199,8 @@ The settings file holds the connections, their policy and the limits. It needs n
 - **Unavailable connections.** A connection is unavailable when it has a bad name, an unknown engine, an unknown
   setting, a `ReadOnly` that isn't `true` or `false`, or a connection string that is missing or that the provider
   can't parse. `list_connections` shows it with the reason, and calls to it fail with the reason. The other
-  connections still work.
+  connections still work. A reason never quotes the connection string. For a string that doesn't parse, it says
+  which part, by its number, the provider stopped at and why, or that the string looks like a URI.
 - **What the server forces.** Whatever a connection string says, the server turns off pooling, sets its own connect
   and command timeouts, and sets `Application Name=dbmcp` when the string sets none. On Postgres it also sets
   `Include Error Detail`, and a read-only connection starts its sessions with `default_transaction_read_only=on`. On

@@ -3,9 +3,40 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.3.1] - 2026-12-14
+## [1.3.2] - 2026-12-15
 
 The first public release.
+
+### Fixed
+
+- A connection string that doesn't parse no longer shows any of its text. Its reason went to `list_connections`, to
+  the error a call to that connection gets, and to the startup line on stderr, which an MCP client may keep in a log
+  file. The reason quoted the provider's message, and both providers quote everything before a pair's `=` as the
+  keyword, lowercased. In a pasted URI such as `postgresql://app:password@host/db`, or after a password that holds an
+  unquoted `;`, that text is the password. SqlClient also quotes a value it can't convert, such as the one in
+  `Connect Timeout=abc`.
+- The reason now says what is wrong without quoting the string. It says when the string looks like a URI, and shows
+  the `Key=value` form the engine takes. Otherwise it names the part the provider stopped at, by its number, and says
+  why. The part may have no `=`, a quote that doesn't close, a keyword the engine doesn't take, or a value its keyword
+  doesn't take. When the part follows the password, the reason says to quote a password that holds `;`. Otherwise it
+  suggests a keyword from the provider's list that is one or two letters away.
+- A Postgres string that names `Multiplexing` or `Write Coalescing Buffer Threshold Bytes` says that Npgsql 11 removed
+  the keyword, which it names from dbmcp's own list.
+- A settings file that isn't valid JSON is reported by line and byte. The JSON parser's message quoted the character
+  it stopped at, which can be one of a connection string's.
+
+### Tests
+
+- Unit tests pin that a Postgres URI, a SQL Server URI, and a password with an unquoted `;` on each engine show no
+  part of the password in the reason, the startup line, the error a call gets or `list_connections`, in any case. So
+  do 20 more strings that fail in their form, a keyword or a value.
+- Unit tests pin the reasons, the suggestions, the part numbers, and that a quoted password with `;` parses and stays
+  hidden.
+- The multiplexing test checks that the reason names the removed keyword, and no longer looks for the keyword the
+  string spells.
+- A unit test pins that a settings file that isn't valid JSON is reported without quoting it.
+
+## [1.3.1] - 2026-12-14
 
 ### Fixed
 

@@ -1,9 +1,11 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Data.Common;
 using System.IO;
 using System.Linq;
 using System.Net.Sockets;
+using System.Reflection;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -31,6 +33,20 @@ internal sealed class PostgresEngine : IDbEngine
     private const string NotSystemSchema =
         @"{0} NOT IN ('information_schema', 'pg_catalog', 'pg_toast') AND {0} NOT LIKE 'pg\_temp\_%' AND {0} NOT LIKE 'pg\_toast\_temp\_%'";
 
+    /// <summary>Npgsql 11 removed multiplexing, and refuses either of its keywords whatever the value.</summary>
+    internal static readonly IReadOnlyList<RemovedKeyword> RemovedKeywords =
+    [
+        new("Multiplexing", "Npgsql 11"),
+        new("Write Coalescing Buffer Threshold Bytes", "Npgsql 11"),
+    ];
+
+    private static readonly ConnectionStringDiagnosis Diagnosis = new(
+        "Postgres",
+        "Host=...;Port=5432;Database=...;Username=...;Password=...",
+        () => new NpgsqlConnectionStringBuilder(),
+        Keywords(),
+        RemovedKeywords);
+
     internal static readonly SqlQuery ListDatabasesQuery = new(
         "SELECT datname FROM pg_database " +
         "WHERE datallowconn AND NOT datistemplate AND has_database_privilege(datname, 'CONNECT') " +
@@ -52,6 +68,21 @@ internal sealed class PostgresEngine : IDbEngine
             server,
             string.IsNullOrWhiteSpace(builder.Username) ? null : builder.Username,
             string.IsNullOrWhiteSpace(builder.Database) ? null : builder.Database);
+    }
+
+    public string ExplainParseFailure(string configured) => Diagnosis.Explain(configured);
+
+    /// <summary>The keywords Npgsql takes, as it spells them: the display name of each connection-string property
+    /// that isn't obsolete.</summary>
+    private static List<string> Keywords()
+    {
+        var builder = new NpgsqlConnectionStringBuilder();
+        return typeof(NpgsqlConnectionStringBuilder).GetProperties(BindingFlags.Public | BindingFlags.Instance)
+            .Where(p => p.GetCustomAttribute<ObsoleteAttribute>() is null)
+            .Select(p => p.GetCustomAttribute<DisplayNameAttribute>()?.DisplayName)
+            .OfType<string>()
+            .Where(builder.ContainsKey)
+            .ToList();
     }
 
     public string BuildConnectionString(string configured, string? database, bool readOnly, LimitSettings limits)

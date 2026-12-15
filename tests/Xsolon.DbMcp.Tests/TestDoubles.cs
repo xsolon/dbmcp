@@ -68,6 +68,8 @@ internal sealed class FakeEngine : IDbEngine
         return new ConnectionTarget(parts.GetValueOrDefault("server", "fake"), parts.GetValueOrDefault("user"), parts.GetValueOrDefault("database"));
     }
 
+    public string ExplainParseFailure(string configured) => "the fake engine takes server=...;user=...;database=...";
+
     public string BuildConnectionString(string configured, string? database, bool readOnly, LimitSettings limits)
     {
         Dictionary<string, string> parts = Parse(configured);

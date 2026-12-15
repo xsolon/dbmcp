@@ -35,6 +35,14 @@ internal sealed class SqlServerEngine : IDbEngine
 
     private static readonly string DefaultApplicationName = new SqlConnectionStringBuilder().ApplicationName;
 
+    /// <summary>A builder's Keys are every keyword SqlClient takes, as it spells them.</summary>
+    private static readonly ConnectionStringDiagnosis Diagnosis = new(
+        "SQL Server",
+        "Server=...,1433;Database=...;User ID=...;Password=...",
+        () => new SqlConnectionStringBuilder(),
+        new SqlConnectionStringBuilder().Keys.Cast<string>(),
+        []);
+
     private const string ObjectTypes = "'U', 'V', 'P', 'PC', 'X', 'RF', 'FN', 'IF', 'TF', 'FS', 'FT', 'AF', 'SO'";
 
     private const string KindOf =
@@ -76,6 +84,8 @@ internal sealed class SqlServerEngine : IDbEngine
                 : builder.Authentication != SqlAuthenticationMethod.NotSpecified ? builder.Authentication.ToString() : null;
         return new ConnectionTarget(server, login, string.IsNullOrWhiteSpace(builder.InitialCatalog) ? null : builder.InitialCatalog);
     }
+
+    public string ExplainParseFailure(string configured) => Diagnosis.Explain(configured);
 
     public string BuildConnectionString(string configured, string? database, bool readOnly, LimitSettings limits)
     {

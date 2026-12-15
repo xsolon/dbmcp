@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
@@ -123,7 +124,14 @@ internal sealed partial class DbMcpSettings
         }
         catch (JsonException ex)
         {
-            throw new SettingsException($"the settings file isn't valid JSON: {ex.Message}");
+            // Not the parser's message: it quotes the character it stopped at, which can be one of a connection
+            // string's.
+            string where = ex.LineNumber is long line && ex.BytePositionInLine is long position
+                ? string.Create(CultureInfo.InvariantCulture, $" at line {line + 1}, byte {position + 1} of the line")
+                : "";
+            throw new SettingsException(
+                $"the settings file isn't valid JSON{where}. dbmcp doesn't quote the file, which may hold a connection " +
+                "string. In a JSON string, a quote is written \\\" and a backslash \\\\");
         }
 
         using (document)

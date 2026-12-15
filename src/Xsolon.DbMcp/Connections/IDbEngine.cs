@@ -29,6 +29,10 @@ internal interface IDbEngine
     /// provider can't parse.</summary>
     ConnectionTarget Describe(string configured);
 
+    /// <summary>Why a string that <see cref="Describe"/> couldn't parse doesn't parse, said without any of its text.
+    /// Never the provider's message, which can quote the password.</summary>
+    string ExplainParseFailure(string configured);
+
     /// <summary>
     /// The connection's own string with the database swapped in (when given) and the server's policy forced:
     /// no pooling, its connect and command timeouts, and nothing taken from the string that would loosen them.
