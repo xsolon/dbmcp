@@ -16,7 +16,8 @@ namespace Xsolon.DbMcp.Tools;
 /// <remarks>
 /// A tool returns its text, or an error result whose text says what happened and what to do. Expected errors (a
 /// refusal, an unknown database, a database error) are results, not exceptions: thrown, the SDK would prefix them and
-/// write each one to stderr with a stack trace, and Claude Code's log would fill with routine refusals.
+/// write each one to stderr with a stack trace, and Claude Code's log would fill with routine refusals. Arguments that
+/// wouldn't bind to these methods never reach them: <see cref="ArgumentCheck"/> answers them first.
 /// </remarks>
 [McpServerToolType]
 internal sealed class DatabaseTools
@@ -128,6 +129,9 @@ internal sealed class DatabaseTools
             return Result(ex.Message, isError: true);
         }
     }
+
+    /// <summary>An error result with this text.</summary>
+    internal static CallToolResult Error(string text) => Result(text, isError: true);
 
     private static CallToolResult Result(string text, bool isError) => new()
     {

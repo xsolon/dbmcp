@@ -69,13 +69,14 @@ public sealed class StdioSmokeTests : IDisposable
         return path;
     }
 
-    private async Task<McpClient> StartAsync(string settings) =>
+    private async Task<McpClient> StartAsync(string settings, Action<string>? stderr = null) =>
         await McpClient.CreateAsync(new StdioClientTransport(new StdioClientTransportOptions
         {
             Name = "dbmcp-smoke",
             Command = "dotnet",
             Arguments = [ServerDll, "serve", "--settings", settings],
             WorkingDirectory = _folder,
+            StandardErrorLines = stderr,
             EnvironmentVariables = new Dictionary<string, string?>
             {
                 ["DBMCP_Connections__needs-secret__ConnectionString"] = "Host=dbmcp-smoke.invalid;Username=dev_x;Database=app",
@@ -112,6 +113,65 @@ public sealed class StdioSmokeTests : IDisposable
         Assert.DoesNotContain("never-shown", text);
         Assert.DoesNotContain("ghost", text);
     }
+
+    /// <summary>
+    /// Issue 29: arguments the SDK couldn't bind came back as "An error occurred invoking …", and stderr got the
+    /// binding exception with its stack trace. Each now says what the argument takes, and stderr stays clean. What
+    /// binds reaches the tool as before: here the tool finds the connection unavailable before it opens anything.
+    /// </summary>
+    [Fact]
+    public async Task Arguments_that_dont_bind_say_what_they_take_and_log_nothing()
+    {
+        var stderr = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        (string Tool, string Arguments, string Said)[] refused =
+        [
+            ("list_databases", "{}", "connection is missing. A connection name, from list_connections."),
+            ("execute_query", """{"connection":"missing"}""", "query is missing. The SQL to run. Several statements may run in one call, except on a read-only Postgres connection."),
+            ("describe_object", """{"connection":"missing"}""", "objectName is missing. schema.name, for example public.orders. A bare name works when only one schema has it."),
+            ("execute_query", """{"connection":"missing","query":"SELECT 1","maxRows":"abc"}""", "maxRows must be a whole number, such as 100, not a string."),
+            ("execute_query", """{"connection":"missing","query":"SELECT 1","maxRows":2.5}""", "maxRows must be a whole number, such as 100, not a number with a fraction."),
+            ("execute_query", """{"connection":"missing","query":42}""", "query must be a string, not a number."),
+            ("explain_query", """{"connection":"missing","query":"SELECT 1","analyze":"true"}""", "analyze must be true or false, not a string."),
+            ("list_objects", """{"connection":"missing","kind":["table"]}""", "kind must be a string, not an array."),
+        ];
+        (string Tool, string Arguments)[] bound =
+        [
+            ("execute_query", """{"connection":"missing","query":"SELECT 1","maxRows":"10","maxCellLength":"-10","timeoutSeconds":-5,"database":null,"limit":5}"""),
+            ("execute_query", """{"connection":"missing","query":"SELECT 1","maxRows":"+10"}"""),
+            ("execute_query", """{"connection":"missing","query":null,"maxRows":null}"""),
+            ("explain_query", """{"connection":"missing","query":"SELECT 1","analyze":null}"""),
+            ("explain_query", """{"connection":"missing","query":"SELECT 1","analyze":true}"""),
+            ("list_objects", """{"connection":"missing","database":null,"schema":null,"kind":null,"nameLike":null}"""),
+            ("describe_object", """{"connection":"missing","objectName":null}"""),
+            ("list_schemas", """{"connection":"missing","database":null}"""),
+            ("list_databases", """{"connection":"missing"}"""),
+        ];
+
+        await using (McpClient client = await StartAsync(WriteSettings(), stderr.Enqueue))
+        {
+            foreach ((string tool, string arguments, string said) in refused)
+            {
+                CallToolResult result = await client.CallToolAsync(tool, Arguments(arguments));
+
+                Assert.True(result.IsError, arguments);
+                Assert.Equal(said, Text(result));
+            }
+
+            foreach ((string tool, string arguments) in bound)
+            {
+                CallToolResult result = await client.CallToolAsync(tool, Arguments(arguments));
+
+                Assert.True(result.IsError, arguments);
+                Assert.StartsWith("connection 'missing' is unavailable", Text(result));
+            }
+        }
+
+        Assert.DoesNotContain(stderr, line => line.Contains("exception", StringComparison.OrdinalIgnoreCase) || line.TrimStart().StartsWith("at ", StringComparison.Ordinal));
+        Assert.DoesNotContain(stderr, line => line.Contains("fail:", StringComparison.Ordinal));
+    }
+
+    private static Dictionary<string, object?> Arguments(string json) =>
+        JsonDocument.Parse(json).RootElement.EnumerateObject().ToDictionary(p => p.Name, p => (object?)p.Value.Clone());
 
     [Fact]
     public async Task SQL_Server_refuses_SET_PARSEONLY_and_a_read_only_write_without_connecting()

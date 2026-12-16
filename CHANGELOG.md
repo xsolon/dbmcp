@@ -3,6 +3,24 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.6] - 2026-12-16
+
+### Fixed
+
+- A tool call whose arguments the SDK couldn't bind, such as `execute_query` without `query` or with a `maxRows` of
+  `"abc"`, returned only "An error occurred invoking 'execute_query'.", and stderr got the binding exception with its
+  stack trace. A call-tool filter now checks the arguments against the tool's input schema first. A missing argument,
+  or a value of the wrong JSON type, gets an error result that names the argument and what it takes, such as
+  "maxRows must be a whole number, such as 100, not a string.", and nothing is logged. What bound before still
+  binds: `null` for an optional argument or a string, a whole number written as a string, and an argument the tool
+  doesn't have, which is ignored.
+
+### Tests
+
+- Unit tests read each tool's own input schema: every required argument missing, every argument of the wrong type,
+  and what binds going through. A stdio smoke test sends arguments that don't bind and arguments that do, and checks
+  that stderr holds no exception.
+
 ## [1.4.5] - 2026-12-16
 
 ### Fixed

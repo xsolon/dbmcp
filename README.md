@@ -275,6 +275,10 @@ a background task. They also keep a reply under 50,000 characters, past which Cl
 | `describe_object` | `connection`, `objectName`, `database?` | A table or view: columns, keys and constraints, indexes, foreign keys, what references it, a view's definition. A procedure or function: parameters, result, definition. A sequence. |
 | `explain_query` | `connection`, `query`, `database?`, `analyze?` | The plan for one statement. With `analyze` the statement runs, inside a transaction that is rolled back, and on SQL Server it must be a `SELECT`, `INSERT`, `UPDATE`, `DELETE` or `MERGE` without `EXEC` ([below](#connections-and-the-rules)). On SQL Server: `SET SHOWPLAN_ALL` (nothing runs), or with `analyze` `SET STATISTICS PROFILE`. Both need SHOWPLAN permission, which a `db_datareader` login lacks, and the reply says so. |
 
+A call whose arguments don't match the tool's parameters, such as a missing `query` or a `maxRows` of `"abc"`, gets
+an error result that names the argument and what it takes, and nothing runs. An argument a tool doesn't have is
+ignored.
+
 The server's MCP instructions list the connections one per line, so an agent knows them without a call, and give the
 rules below in three lines. Claude Code cuts instructions at 4,096 characters. Past that length the server drops the
 descriptions first, then any names that still don't fit.

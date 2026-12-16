@@ -20,7 +20,7 @@ public class ToolRegistrationTests
         "describe_object", "execute_query", "explain_query", "list_connections", "list_databases", "list_objects", "list_schemas",
     ];
 
-    private static Dictionary<string, McpServerTool> RegisteredTools()
+    internal static Dictionary<string, McpServerTool> RegisteredTools()
     {
         var services = new ServiceCollection();
         services.AddMcpServer().WithTools((IEnumerable<Type>)[typeof(DatabaseTools)]);

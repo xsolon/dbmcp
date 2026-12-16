@@ -39,7 +39,8 @@ built server and need no database. The SQL Server tests work in databases of the
 - **Build no SQL text from any argument but `query`.** Names and patterns go to the database as parameters.
 - **Expected errors are `McpException`s** whose message says what happened and what to do. `DatabaseTools` returns
   them as error results. If it threw them, the SDK would prefix them and log each with a stack trace. Any other
-  exception is a bug.
+  exception is a bug. `ArgumentCheck`, a call-tool filter, answers arguments that wouldn't bind before the SDK binds
+  them, from each tool's input schema. It refuses only what the binder would refuse.
 - **Configuration is the settings file plus `DBMCP_Connections__<name>__ConnectionString`, nothing else.** The host
   is `Host.CreateEmptyApplicationBuilder`, so it reads no appsettings.json, environment variable or command line. The
   settings file is the policy, and the working folder is whatever repo the session is in, which must not be able to

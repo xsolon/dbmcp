@@ -76,7 +76,8 @@ internal static class Program
                 options.ServerInstructions = ServerInstructions.Build(registry.Connections);
             })
             .WithStdioServerTransport()
-            .WithTools(toolTypes);
+            .WithTools(toolTypes)
+            .WithRequestFilters(filters => filters.AddCallToolFilter(ArgumentCheck.Filter));
 
         await builder.Build().RunAsync().ConfigureAwait(false);
         return 0;
