@@ -71,7 +71,16 @@ internal sealed class ConnectionGate
         TimeSpan waited = TimeSpan.Zero;
         for (int attempt = 1; ; attempt++)
         {
-            DbConnection connection = engine.CreateConnection(connectionString);
+            DbConnection connection;
+            try
+            {
+                connection = engine.CreateConnection(connectionString);
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                throw Refused(target, ex);
+            }
+
             try
             {
                 await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
@@ -100,6 +109,15 @@ internal sealed class ConnectionGate
             }
         }
     }
+
+    /// <summary>
+    /// The provider refused the string as it built or created a connection, before anything was sent: settings that
+    /// don't go together. The registry makes such a connection unavailable at startup, so this is the guard behind it.
+    /// The provider's message isn't shown, because it may quote the string.
+    /// </summary>
+    internal static ConnectFailedException Refused(string target, Exception refusal) =>
+        new($"couldn't connect to {target}: the provider refused the connection string before connecting " +
+            $"({refusal.GetType().Name}), as it does for settings that don't go together. Nothing was sent", refusal);
 }
 
 /// <summary>A call's mutable state: the phase it is in, for its timeout message.</summary>

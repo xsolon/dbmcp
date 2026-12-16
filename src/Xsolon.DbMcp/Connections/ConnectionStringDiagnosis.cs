@@ -223,6 +223,43 @@ internal sealed partial class ConnectionStringDiagnosis
     }
 
     /// <summary>
+    /// Why the provider refuses a string that parses when it creates a connection, from settings that don't go
+    /// together: SqlClient refuses <c>Authentication=ActiveDirectoryIntegrated</c> with a password, and Npgsql
+    /// <c>Target Session Attributes</c> other than any with one host. Null when <paramref name="create"/> makes a
+    /// connection, which is disposed unopened.
+    /// </summary>
+    /// <remarks>
+    /// The provider's message names the settings that don't go together, so it is shown, but only when it holds none
+    /// of the string's values of three characters or more, compared without case; otherwise the reason names the
+    /// exception's type. A shorter value can't carry enough of a secret to matter, and checking it would hide nearly
+    /// every message.
+    /// </remarks>
+    public string? Refusal(string configured, Func<DbConnection> create)
+    {
+        try
+        {
+            create().Dispose();
+            return null;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            return Refused(configured, ex);
+        }
+    }
+
+    private string Refused(string configured, Exception refusal)
+    {
+        string message = refusal.Message.ReplaceLineEndings(" ").Trim().TrimEnd('.');
+        var pairs = new List<Pair>();
+        bool quotesNothing = message.Length > 0 && Split(configured, pairs) is null && !pairs.Any(p =>
+            p.Value?.Trim() is { Length: >= 3 } value && message.Contains(value, StringComparison.OrdinalIgnoreCase));
+        return quotesNothing
+            ? $"the {_engine} provider refuses its connection string: {message}"
+            : $"the {_engine} provider refuses its connection string ({refusal.GetType().Name}), as it does when two of " +
+              "its settings don't go together. dbmcp doesn't show the provider's message, which quotes part of the string";
+    }
+
+    /// <summary>
     /// The keyword a pair sets, as the provider's own list spells it. The pair is applied to a new builder, which
     /// writes its keyword under the one name the provider maps every synonym to (UID and User ID to User ID, Database
     /// to Initial Catalog). Null for a pair with no value, which sets nothing, and for a name the list doesn't hold, so

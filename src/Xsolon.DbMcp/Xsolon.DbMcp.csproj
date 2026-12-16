@@ -15,7 +15,7 @@
     <OutputType>Exe</OutputType>
     <AssemblyName>Xsolon.DbMcp</AssemblyName>
     <RootNamespace>Xsolon.DbMcp</RootNamespace>
-    <Version>1.4.2</Version>
+    <Version>1.4.3</Version>
     <Product>dbmcp</Product>
     <!-- Framework-dependent: a machine with a later .NET and no .NET 10 runs the server on the later one. Where .NET 10
          is installed, the server runs on it. Microsoft's mcpserver template sets the same. -->

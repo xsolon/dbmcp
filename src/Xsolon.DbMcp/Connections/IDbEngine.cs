@@ -37,6 +37,11 @@ internal interface IDbEngine
     /// password split at an unquoted ';' can do. Null when it doesn't. Said without any of its text.</summary>
     string? ExplainRepeatedKeyword(string configured);
 
+    /// <summary>Why the provider refuses a string that <see cref="Describe"/> parsed when it creates a connection (two
+    /// settings that don't go together), or null. The string is built as a call builds it, and the connection is never
+    /// opened. Said without any of the string's text.</summary>
+    string? ExplainRefusal(string configured, bool readOnly, LimitSettings limits);
+
     /// <summary>What to add when opening fails because the password is wrong, and the configured string's password is
     /// unquoted with another part after it; otherwise null. Said without any of the string's text.</summary>
     string? ExplainLoginFailure(Exception exception, string configured);

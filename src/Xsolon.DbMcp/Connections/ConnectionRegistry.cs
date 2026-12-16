@@ -124,6 +124,15 @@ internal sealed class ConnectionRegistry
                               "Add that database to Databases, or name a listed one in the string";
                     target = null;
                 }
+
+                if (problem is null && ExplainRefusal(engine, connection, Limits) is string refused)
+                {
+                    // A string can parse and still be refused as the provider creates a connection, for settings that
+                    // don't go together. Every call would fail on it, so the connection is unavailable from the start.
+                    // Nothing is opened.
+                    problem = refused;
+                    target = null;
+                }
             }
 
             all.Add(new RegisteredConnection(connection, engine, target, problem, clock));
@@ -157,6 +166,20 @@ internal sealed class ConnectionRegistry
         try
         {
             return engine.ExplainRepeatedKeyword(configured);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>The engine's reason the provider refuses the string as a call would build it, or null. Should the check
+    /// itself fail, the connection is served, and the gate turns the provider's refusal into a connect failure.</summary>
+    private static string? ExplainRefusal(IDbEngine engine, ConnectionSettings connection, LimitSettings limits)
+    {
+        try
+        {
+            return engine.ExplainRefusal(connection.ConnectionString!, connection.ReadOnly, limits);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {

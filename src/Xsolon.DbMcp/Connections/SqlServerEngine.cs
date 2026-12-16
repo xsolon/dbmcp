@@ -92,6 +92,9 @@ internal sealed class SqlServerEngine : IDbEngine
 
     public string? ExplainRepeatedKeyword(string configured) => Diagnosis.Repeat(configured);
 
+    public string? ExplainRefusal(string configured, bool readOnly, LimitSettings limits) =>
+        Diagnosis.Refusal(configured, () => CreateConnection(BuildConnectionString(configured, null, readOnly, limits)));
+
     public string? ExplainLoginFailure(Exception exception, string configured) =>
         exception is SqlException sql && sql.Errors.Cast<SqlError>().Any(e => e.Number == LoginFailed)
             ? Diagnosis.LoginHint(configured)

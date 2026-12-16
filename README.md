@@ -173,6 +173,7 @@ is unavailable. In Claude Code, `/mcp` shows the server's status. Claude Desktop
 | A connection is `unavailable: the settings file gives its name twice …`, or `… it sets ReadOnly twice …` | The file gives a connection's name, or one of its settings, more than once. Setting names ignore case, so `ReadOnly` and `readonly` are one setting. | Keep one of them. Until then no connection of that name is served. |
 | A connection is `unavailable: the database its connection string names isn't in Databases …` | The connection's `Databases` leaves out its own database, which a call uses when it passes no `database`. | Add that database to `Databases`, or name a listed one in the string. The reason doesn't name the string's database, because after an unquoted password it can be the rest of the password. |
 | A connection is `unavailable: its connection string doesn't parse …` | The string isn't `Key=value` pairs separated by `;`. A pasted URI, such as `postgresql://user:password@host/db`, is the usual cause, and so is a value that holds an unquoted `;`. | Write the string as `Key=value` pairs, such as `Host=…;Username=…;Password=…` for Postgres or `Server=…;User ID=…;Password=…` for SQL Server. Quote a value that holds `;`, as in `Password='a;b'`. The reason names the part by its number and never quotes the string. |
+| A connection is `unavailable: the … provider refuses its connection string …` | The string parses, but two of its settings don't go together, such as `Authentication=ActiveDirectoryIntegrated` with a `Password` on SQL Server, or `Target Session Attributes` other than `any` with a single host on Postgres. | Take out one of the two settings. The reason quotes the provider's message when that message holds none of the string's values. |
 | A connection is `unavailable: part … of its connection string sets …, which part … already set` | The string sets a keyword twice, and the provider would keep the later value. A password with an unquoted `;` does this when the rest of it reads as a pair, as `Password=ab;Database=cd` does after an earlier `Database`. | Quote a password that holds `;`, as in `Password='a;b'`, or take out the extra part. Until then the connection shows no server, login or database. |
 | A login fails, and the error ends with `The part after the password sets …` | The password is unquoted and another part follows it. If the password holds a `;`, the provider ended it there and read the rest as that part. When the string sets that keyword nowhere else, dbmcp can't tell it from a string that means what it says, so `list_connections` and the login's error show the rest of the password as that setting, such as the default database. | Quote the password, as in `Password='a;b'`. |
 | A Postgres call fails because the role's connection limit is reached | Other sessions or clients hold the role's connections, up to its `CONNECTION LIMIT`. | The error says how to free a connection. [Connections and the rules](#connections-and-the-rules) has more. |
@@ -217,14 +218,16 @@ every setting.
   so reading files from it would let that repo change the policy.
 - **Unavailable connections.** A connection is unavailable when it has a bad name, an unknown engine, an unknown
   setting, a `ReadOnly` that isn't `true` or `false`, or a connection string that is missing, that the provider
-  can't parse, or that sets a keyword twice. So is every connection whose name the file gives more than once, and a
-  connection that gives one setting twice, in any case, such as `ReadOnly` and `readonly`, because either may be the
-  one meant. So is a connection whose `Databases` isn't a JSON array, is empty, holds an entry that isn't a non-empty
-  string, names one database twice, or leaves out the database the connection string names. `list_connections` shows
-  it with the reason, and calls to it fail with the reason. The other connections still work. A reason never quotes
-  the connection string, nor an unknown `Engine`. For a string that doesn't parse, it says which part, by its number,
-  the provider stopped at and why, or that the string looks like a URI. For a keyword set twice, it names both parts
-  and the keyword.
+  can't parse, that sets a keyword twice, or that the provider refuses when it creates a connection, because two of
+  its settings don't go together. So is every connection whose name the file gives more than once, and a connection
+  that gives one setting twice, in any case, such as `ReadOnly` and `readonly`, because either may be the one meant.
+  So is a connection whose `Databases` isn't a JSON array, is empty, holds an entry that isn't a non-empty string,
+  names one database twice, or leaves out the database the connection string names. `list_connections` shows it with
+  the reason, and calls to it fail with the reason. The other connections still work. A reason never quotes the
+  connection string, nor an unknown `Engine`. For a string that doesn't parse, it says which part, by its number, the
+  provider stopped at and why, or that the string looks like a URI. For a keyword set twice, it names both parts and
+  the keyword. For a string the provider refuses, it gives the provider's message when that message quotes none of
+  the string's values, and otherwise only the kind of error.
 - **What the server forces.** Whatever a connection string says, the server turns off pooling, sets its own connect
   and command timeouts, and sets `Application Name=dbmcp` when the string sets none. On Postgres it also sets
   `Include Error Detail`, and a read-only connection starts its sessions with `default_transaction_read_only=on`. On

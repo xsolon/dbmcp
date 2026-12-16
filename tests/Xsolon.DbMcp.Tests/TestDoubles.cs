@@ -76,6 +76,14 @@ internal sealed class FakeEngine : IDbEngine
 
     public string? ExplainRepeatedKeyword(string configured) => null;
 
+    /// <summary>The registry's check of the string at startup. Default: the provider takes it.</summary>
+    public Func<string, string?> Refusal { get; set; } = _ => null;
+
+    /// <summary>What creating a connection throws, given the string a call built. Default: nothing.</summary>
+    public Func<string, Exception?> CreateFailure { get; set; } = _ => null;
+
+    public string? ExplainRefusal(string configured, bool readOnly, LimitSettings limits) => Refusal(configured);
+
     public string? ExplainLoginFailure(Exception exception, string configured) => LoginFailure(exception, configured);
 
     public string BuildConnectionString(string configured, string? database, bool readOnly, LimitSettings limits)
@@ -105,6 +113,11 @@ internal sealed class FakeEngine : IDbEngine
     public DbConnection CreateConnection(string connectionString)
     {
         Interlocked.Increment(ref CreateConnectionCalls);
+        if (CreateFailure(connectionString) is Exception failure)
+        {
+            throw failure;
+        }
+
         string? database = Parse(connectionString).GetValueOrDefault("database");
         return new FakeConnection(
             connectionString,

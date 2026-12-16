@@ -3,6 +3,25 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.3] - 2026-12-15
+
+### Fixed
+
+- A connection string that parses but that the provider refuses when it creates a connection, because two of its
+  settings don't go together, showed as `ok`, and then every call on it failed as "dbmcp failed unexpectedly", with a
+  stack trace on stderr. SqlClient refuses `Authentication=ActiveDirectoryIntegrated` with a `Password`, and Npgsql
+  refuses `Target Session Attributes` other than `any` with a single host. At startup the server now builds each
+  string as a call would and creates a connection without opening it, and a refused string makes its connection
+  unavailable. The reason gives the provider's message when that message quotes none of the string's values, and
+  otherwise only the kind of error.
+- Should the provider still refuse a string as a call builds or creates a connection, the call fails as a connect
+  failure that says so, without the provider's message, and is not retried.
+
+### Tests
+
+- Unit tests pin both providers' refusals at startup, a multi-host string that Npgsql takes, a refusal whose message
+  quotes the string, and a refusal at call time.
+
 ## [1.4.2] - 2026-12-15
 
 ### Fixed

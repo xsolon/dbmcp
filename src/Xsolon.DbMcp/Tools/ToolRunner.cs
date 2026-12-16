@@ -416,8 +416,17 @@ internal sealed class ToolRunner
             // off the list, nor lets the provider choose (the login's default database on SQL Server, the one named
             // after the user on Postgres).
             RefuseUnlistedDatabase(Connection, Blank(database) ?? Connection.DefaultDatabase);
-            string connectionString = Engine.BuildConnectionString(Connection.ConnectionString!, database, Connection.ReadOnly, Limits);
             string target = database is null ? Connection.Display : $"{Connection.Display}, database {database}";
+            string connectionString;
+            try
+            {
+                connectionString = Engine.BuildConnectionString(Connection.ConnectionString!, database, Connection.ReadOnly, Limits);
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                throw ConnectionGate.Refused(target, ex);
+            }
+
             return await _runner._gate.OpenAsync(Engine, connectionString, target, _state, cancellationToken).ConfigureAwait(false);
         }
 
