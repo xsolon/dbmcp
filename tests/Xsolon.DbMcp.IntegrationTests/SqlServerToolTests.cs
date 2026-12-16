@@ -33,6 +33,35 @@ public sealed class SqlServerToolTests
 
     private async Task<int> ItemCountAsync() => Convert.ToInt32(await _db.ScalarAsync("SELECT count(*) FROM app.items"));
 
+    /// <summary>
+    /// Issue 25: a call that waits its turn can run out of budget while its statement runs. SqlClient reports the
+    /// cancelled command as a SqlException, which came back as "Operation cancelled by user" instead of the timeout.
+    /// The first call takes about 3.5 s of the second one's 6 s budget, and the second one's statement would run 10 s,
+    /// so the budget ends before its 5 s command timeout can.
+    /// </summary>
+    [SqlServerFact]
+    public async Task A_budget_that_runs_out_while_the_statement_runs_says_so()
+    {
+        string main = new SqlConnectionStringBuilder(SqlServerFixture.ConnectionString) { InitialCatalog = _db.Database, ApplicationName = _db.ApplicationName }.ConnectionString;
+        string json = JsonSerializer.Serialize(new Dictionary<string, object>
+        {
+            ["Connections"] = new Dictionary<string, object> { ["ss-budget"] = new { Engine = "sqlserver", ConnectionString = main } },
+            ["Limits"] = new { CommandTimeoutSeconds = 5, ToolCallTimeoutSeconds = 6 },
+        });
+        var runner = new ToolRunner(new ConnectionRegistry(DbMcpSettings.Parse(json, _ => null), [new SqlServerEngine()]), new ConnectionGate());
+
+        Task<string> first = runner.ExecuteQueryAsync("ss-budget", "WAITFOR DELAY '00:00:03.500'; SELECT 1 AS first_call", null, null, null, null, None);
+        await Task.Delay(300);
+        McpException ex = await Assert.ThrowsAsync<McpException>(() =>
+            runner.ExecuteQueryAsync("ss-budget", "WAITFOR DELAY '00:00:10'; SELECT 2 AS second_call", null, null, null, null, None));
+
+        Assert.Contains("first_call", await first);
+        Assert.Equal(
+            "the call ran past its 6 s budget and was cancelled; a transaction it held was rolled back. " +
+            "Pass timeoutSeconds, up to 600, for a longer statement.",
+            ex.Message);
+    }
+
     [SqlServerFact]
     public void List_connections_shows_the_four()
     {

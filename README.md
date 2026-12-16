@@ -247,7 +247,7 @@ every setting.
 |---|---|---|
 | `CommandTimeoutSeconds` | 90 | A statement's default timeout. |
 | `CommandTimeoutCeilingSeconds` | 600 | The most a call's `timeoutSeconds` may ask for. |
-| `ToolCallTimeoutSeconds` | 110 | The whole call: waiting its turn, connecting and the statement. A call with a longer `timeoutSeconds` gets that much more. |
+| `ToolCallTimeoutSeconds` | 110 | The whole call: waiting its turn, connecting and the statement. A call with a longer `timeoutSeconds` gets that much more. A call that runs past it says which of the three it was doing. On Postgres, a server that takes the connection but never answers holds the call until `ConnectTimeoutSeconds`, even past this, because Npgsql waits that long. |
 | `ConnectTimeoutSeconds` | 15 | Opening a connection (Npgsql's maximum is 1024). |
 | `MaxRows` | 200 | Rows shown per result set. |
 | `MaxRowsCeiling` | 5000 | The most a call's `maxRows` may ask for. |
@@ -282,7 +282,8 @@ descriptions first, then any names that still don't fit.
   `SET` options, no open transaction. Closing the connection rolls back whatever a batch left open.
 - **Calls queue.** Within a session, calls run one at a time per Postgres login, because a role's `CONNECTION LIMIT`
   counts every database together. On SQL Server they run one at a time per connection and database. Other sessions
-  don't wait. The wait counts toward the call's time, and a call that times out while waiting says so.
+  don't wait. The wait counts toward the call's time, and a call that times out while waiting says so, and names the
+  login, or the connection and database, it waited for.
 - **Retries.** The server retries only a failure to open a connection, after 1, 2 and 4 seconds. On Postgres it
   retries "too many connections for role" (53300), "cannot connect now" (57P03) and network errors. On SQL Server it
   retries SqlClient errors 53, 233, 10053, 10054 and 10060. When 53300 outlasts the retries, the error says the role's

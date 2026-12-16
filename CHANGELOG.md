@@ -3,6 +3,33 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.4] - 2026-12-16
+
+### Fixed
+
+- On SQL Server, a call that ran past its budget while its statement ran came back as SqlClient's "A severe error
+  occurred on the current command. Operation cancelled by user", because SqlClient reports a cancelled command as a
+  `SqlException`. A budget that ran out while connecting could come back as a failure to connect, on either engine.
+  Once the budget has run out, any failure is now the budget's timeout, which says whether the call was waiting its
+  turn, connecting or running. A message the server had already given, such as that what ran may have been
+  committed, is kept.
+- A failure to connect after the budget ran out, or after the client cancelled the call, is no longer retried. A
+  call the client cancels goes to the SDK as a cancellation, whatever the provider threw.
+- On SQL Server, a call that timed out waiting for its turn said it waited for "the same login". It now names the
+  connection and database it waited for. On Postgres it says that calls on one login run one at a time, whatever
+  their database.
+- The queue for each login, or each connection and database, lasted as long as the server, and on SQL Server the
+  key holds the call's `database` argument, so every name a call tried left a queue behind. A queue now lasts only
+  while a call holds it or waits for it.
+
+### Tests
+
+- Unit tests pin a budget that runs out while running or connecting, whatever the provider throws; a message given
+  as it runs out; a call the client cancels; both waiting messages; and queues that go once idle.
+- Integration tests on both engines pin a budget that runs out while the statement runs, behind another call, and
+  while connecting to a local listener that never answers. The connect test needs no database, so it runs on every
+  CI job.
+
 ## [1.4.3] - 2026-12-15
 
 ### Fixed

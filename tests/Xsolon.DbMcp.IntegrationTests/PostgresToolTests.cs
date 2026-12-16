@@ -30,6 +30,34 @@ public sealed class PostgresToolTests
 
     private static CancellationToken None => CancellationToken.None;
 
+    /// <summary>
+    /// Issue 25's sequence on Postgres: a call that waits its turn runs out of budget while its statement runs. The
+    /// first call takes about 3.5 s of the second one's 6 s budget, and the second one's statement would run 10 s, so
+    /// the budget ends before its 5 s command timeout can.
+    /// </summary>
+    [PostgresFact]
+    public async Task A_budget_that_runs_out_while_the_statement_runs_says_so()
+    {
+        string main = new NpgsqlConnectionStringBuilder(PostgresFixture.ConnectionString) { ApplicationName = _db.ApplicationName }.ConnectionString;
+        string json = JsonSerializer.Serialize(new Dictionary<string, object>
+        {
+            ["Connections"] = new Dictionary<string, object> { ["pg-budget"] = new { Engine = "postgres", ConnectionString = main } },
+            ["Limits"] = new { CommandTimeoutSeconds = 5, ToolCallTimeoutSeconds = 6 },
+        });
+        var runner = new ToolRunner(new ConnectionRegistry(DbMcpSettings.Parse(json, _ => null), [new PostgresEngine()]), new ConnectionGate());
+
+        Task<string> first = runner.ExecuteQueryAsync("pg-budget", "SELECT 1 AS first_call FROM pg_sleep(3.5)", null, null, null, null, None);
+        await Task.Delay(300);
+        McpException ex = await Assert.ThrowsAsync<McpException>(() =>
+            runner.ExecuteQueryAsync("pg-budget", "SELECT 2 AS second_call FROM pg_sleep(10)", null, null, null, null, None));
+
+        Assert.Contains("first_call", await first);
+        Assert.Equal(
+            "the call ran past its 6 s budget and was cancelled; a transaction it held was rolled back. " +
+            "Pass timeoutSeconds, up to 600, for a longer statement.",
+            ex.Message);
+    }
+
     [PostgresFact]
     public void List_connections_shows_the_three()
     {

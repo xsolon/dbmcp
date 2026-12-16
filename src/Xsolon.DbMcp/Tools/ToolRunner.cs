@@ -252,13 +252,27 @@ internal sealed class ToolRunner
         {
             return await _gate.RunAsync(key, state, token => body(call, token), budget.Token).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (budget.IsCancellationRequested && !requestToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (requestToken.IsCancellationRequested)
         {
-            throw new McpException(TimeoutMessage(cx, state.Phase, budgetSeconds));
+            throw;
+        }
+        catch (Exception ex) when (requestToken.IsCancellationRequested)
+        {
+            // The client cancelled the call. SqlClient reports a cancelled command as a SqlException, which goes to
+            // the SDK as the cancellation it is, not as an error.
+            throw new OperationCanceledException("the client cancelled the call", ex, requestToken);
         }
         catch (McpException)
         {
+            // Said already, even when the budget ran out as it was said: such a message can say that what ran may
+            // have been committed, which the timeout would contradict.
             throw;
+        }
+        catch (Exception) when (budget.IsCancellationRequested)
+        {
+            // The budget ran out. Npgsql reports the cancelled command as an OperationCanceledException, and SqlClient
+            // as a SqlException ("Operation cancelled by user"): either way it is this timeout.
+            throw new McpException(TimeoutMessage(cx, database, state.Phase, budgetSeconds));
         }
         catch (ConnectFailedException ex)
         {
@@ -304,10 +318,14 @@ internal sealed class ToolRunner
         }
     }
 
-    private string TimeoutMessage(RegisteredConnection cx, CallPhase phase, int seconds) => phase switch
+    private string TimeoutMessage(RegisteredConnection cx, string? database, CallPhase phase, int seconds) => phase switch
     {
+        CallPhase.Waiting when cx.Engine!.Dialect == SqlDialect.Postgres =>
+            $"timed out after {seconds} s waiting for this session's other call on the same login ({cx.Display}) to finish. " +
+            "Calls on one Postgres login run one at a time, whatever their database. Nothing was sent.",
         CallPhase.Waiting =>
-            $"timed out after {seconds} s waiting for this session's other call on the same login ({cx.Display}) to finish. Nothing was sent.",
+            $"timed out after {seconds} s waiting for this session's other call on the same connection and database " +
+            $"({cx.Display}{((Blank(database) ?? cx.DefaultDatabase) is string db ? $", database {db}" : "")}) to finish. Nothing was sent.",
         CallPhase.Connecting =>
             $"timed out after {seconds} s connecting to {cx.Display}. Nothing was sent.",
         _ =>

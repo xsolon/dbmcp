@@ -21,6 +21,12 @@ internal sealed class FakeTransientException : Exception
     public FakeTransientException() : base("too many connections for role \"dev_test\"") { }
 }
 
+/// <summary>A provider's error, as SqlClient reports a command or an open that its token cancelled.</summary>
+internal sealed class FakeDbException : System.Data.Common.DbException
+{
+    public FakeDbException() : base("A severe error occurred on the current command. Operation cancelled by user.") { }
+}
+
 /// <summary>
 /// An engine with no database behind it. Connection strings look like <c>server=s;user=u;database=d</c>; the gate key
 /// is the user, as Postgres' is the login. Every connection opened and every statement run is recorded.

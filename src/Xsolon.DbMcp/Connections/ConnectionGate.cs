@@ -1,5 +1,5 @@
 using System;
-using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Data.Common;
 using System.Threading;
 using System.Threading.Tasks;
@@ -23,14 +23,16 @@ internal sealed class ConnectFailedException : Exception
 /// <summary>
 /// Calls queue here, one at a time per key (per login on Postgres, per connection and database on SQL Server), so
 /// one session never holds two connections on a login at once. Inside its turn a call opens a new connection for
-/// each thing it does and closes it: there is no pool, and an idle session holds nothing.
+/// each thing it does and closes it: there is no pool, and an idle session holds nothing, not even a key's queue.
 /// </summary>
 internal sealed class ConnectionGate
 {
     /// <summary>The waits before each retry of a transient failure to open: three retries, 7 s in all.</summary>
     internal static readonly TimeSpan[] RetryDelays = [TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(4)];
 
-    private readonly ConcurrentDictionary<string, SemaphoreSlim> _gates = new(StringComparer.Ordinal);
+    /// <summary>A key's queue, kept while a call holds it or waits for it. A key comes from the call's arguments (the
+    /// database on SQL Server), so a queue kept after its last call would let each new name leave one behind.</summary>
+    private readonly Dictionary<string, Queue> _gates = new(StringComparer.Ordinal);
     private readonly Func<TimeSpan, CancellationToken, Task> _delay;
 
     public ConnectionGate()
@@ -48,17 +50,70 @@ internal sealed class ConnectionGate
     /// budget (<paramref name="cancellationToken"/>), and the phase says the call was waiting.</summary>
     public async Task<T> RunAsync<T>(string key, CallState state, Func<CancellationToken, Task<T>> body, CancellationToken cancellationToken)
     {
-        SemaphoreSlim gate = _gates.GetOrAdd(key, _ => new SemaphoreSlim(1, 1));
-        state.Phase = CallPhase.Waiting;
-        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        Queue queue = Join(key);
         try
         {
-            return await body(cancellationToken).ConfigureAwait(false);
+            state.Phase = CallPhase.Waiting;
+            await queue.Turn.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                return await body(cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                queue.Turn.Release();
+            }
         }
         finally
         {
-            gate.Release();
+            Leave(key, queue);
         }
+    }
+
+    /// <summary>The keys with a call that holds or waits for their turn.</summary>
+    internal int QueueCount
+    {
+        get
+        {
+            lock (_gates)
+            {
+                return _gates.Count;
+            }
+        }
+    }
+
+    private Queue Join(string key)
+    {
+        lock (_gates)
+        {
+            if (!_gates.TryGetValue(key, out Queue? queue))
+            {
+                queue = new Queue();
+                _gates.Add(key, queue);
+            }
+
+            queue.Calls++;
+            return queue;
+        }
+    }
+
+    private void Leave(string key, Queue queue)
+    {
+        lock (_gates)
+        {
+            if (--queue.Calls == 0)
+            {
+                _gates.Remove(key);
+            }
+        }
+    }
+
+    /// <summary>A key's turn, and how many calls hold it or wait for it. Both change only under the lock.</summary>
+    private sealed class Queue
+    {
+        public SemaphoreSlim Turn { get; } = new(1, 1);
+
+        public int Calls { get; set; }
     }
 
     /// <summary>
@@ -90,6 +145,10 @@ internal sealed class ConnectionGate
             catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
             {
                 await connection.DisposeAsync().ConfigureAwait(false);
+
+                // The call's time ran out, or the client cancelled it. SqlClient can say so with a SqlException, which
+                // is neither retried nor a failure to connect: the caller says what ran out.
+                cancellationToken.ThrowIfCancellationRequested();
                 if (engine.IsTransientConnectFailure(ex) && attempt <= RetryDelays.Length)
                 {
                     TimeSpan delay = RetryDelays[attempt - 1];
