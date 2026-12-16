@@ -3,6 +3,33 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.1] - 2026-12-15
+
+### Security
+
+- `explain_query` with `analyze` could keep a write on a SQL Server connection that isn't read-only, although the tool
+  promises to roll the statement back. A `COMMIT` inside dynamic SQL, such as `EXEC('COMMIT; DELETE …')`, ended the
+  transaction, the statements after it stayed, and the reply was a bare Msg 266. With `analyze`, SQL Server now takes
+  only a `SELECT`, `INSERT`, `UPDATE`, `DELETE` or `MERGE`, with or without `WITH`, that holds no `EXEC`, `EXECUTE`,
+  `OPENQUERY`, `OPENROWSET` or `OPENDATASOURCE`, on every connection. Read-only connections were not affected,
+  because their read check already refused `EXEC`.
+- When a SQL Server statement fails after the transaction dbmcp runs it in has ended, as a trigger's `COMMIT` ends
+  it, the reply now says that what ran may have been committed. This covers `explain_query` with `analyze` and
+  `execute_query` on a read-only connection.
+
+### Changed
+
+- The `explain_query` description and the README say what `analyze` takes on SQL Server, and that the rollback can't
+  undo what runs outside its transaction, such as a sequence's next value or a write through `dblink` on Postgres.
+
+### Tests
+
+- Unit tests pin the statements `analyze` takes and refuses on SQL Server, and that it refuses them before anything
+  is opened.
+- Integration tests on SQL Server refuse the issue's `EXEC('COMMIT; DELETE …')` and keep the row, show that the
+  engine reports the kept write if the check misses it, report a trigger's `COMMIT`, and don't report one after an
+  ordinary error.
+
 ## [1.4.0] - 2026-12-15
 
 ### Added

@@ -261,7 +261,7 @@ a background task. They also keep a reply under 50,000 characters, past which Cl
 | `list_schemas` | `connection`, `database?` | The schemas, without the system ones. |
 | `list_objects` | `connection`, `database?`, `schema?`, `kind?`, `nameLike?` | Tables, views, procedures, functions and sequences, with schema and kind. `nameLike` is a LIKE pattern. |
 | `describe_object` | `connection`, `objectName`, `database?` | A table or view: columns, keys and constraints, indexes, foreign keys, what references it, a view's definition. A procedure or function: parameters, result, definition. A sequence. |
-| `explain_query` | `connection`, `query`, `database?`, `analyze?` | The plan for one statement. With `analyze` the statement runs, inside a transaction that is rolled back. On SQL Server: `SET SHOWPLAN_ALL` (nothing runs), or with `analyze` `SET STATISTICS PROFILE`. Both need SHOWPLAN permission, which a `db_datareader` login lacks, and the reply says so. |
+| `explain_query` | `connection`, `query`, `database?`, `analyze?` | The plan for one statement. With `analyze` the statement runs, inside a transaction that is rolled back, and on SQL Server it must be a `SELECT`, `INSERT`, `UPDATE`, `DELETE` or `MERGE` without `EXEC` ([below](#connections-and-the-rules)). On SQL Server: `SET SHOWPLAN_ALL` (nothing runs), or with `analyze` `SET STATISTICS PROFILE`. Both need SHOWPLAN permission, which a `db_datareader` login lacks, and the reply says so. |
 
 The server's MCP instructions list the connections one per line, so an agent knows them without a call, and give the
 rules below in three lines. Claude Code cuts instructions at 4,096 characters. Past that length the server drops the
@@ -286,8 +286,15 @@ descriptions first, then any names that still don't fit.
 - **No `SET PARSEONLY`.** The server refuses `SET PARSEONLY` on every SQL Server connection, read-only or not. Inside
   one batch, a later `SET PARSEONLY OFF` takes effect when SQL Server parses the batch, so the statements between ON
   and OFF run. A "parse-only" check has created a table this way and left a transaction holding locks. To see a plan
-  without running anything, use `explain_query`. With `analyze`, `explain_query` also refuses `COMMIT`, `ROLLBACK`,
-  `BEGIN TRAN` and `SAVE TRAN`, which would end its rolled-back transaction early.
+  without running anything, use `explain_query`.
+- **`explain_query` with `analyze`.** The statement runs inside a transaction that the server rolls back. On SQL
+  Server, on every connection, it must start with `SELECT`, `WITH`, `INSERT`, `UPDATE`, `DELETE` or `MERGE`, and hold
+  none of `EXEC`, `EXECUTE`, `OPENQUERY`, `OPENROWSET`, `OPENDATASOURCE`, `COMMIT`, `ROLLBACK`, `BEGIN TRAN` and
+  `SAVE TRAN`, outside comments, literals and quoted identifiers. A procedure or dynamic SQL can commit and end that
+  transaction early, and what runs after it stays. A pass-through query runs in a session of its own. The rollback
+  undoes only what the transaction holds. It can't undo a sequence's next value, or a write through `dblink` on
+  Postgres. If a call fails after its transaction has ended, as a trigger's `COMMIT` ends it, the reply says that what
+  ran may have been committed.
 - **The database check.** A `database` argument must be one that `list_databases` returns. The server caches that
   list per connection for five minutes and refreshes it once on a miss. If the database still isn't in it, the server
   refuses the call and shows the list. When the connection's own database can't be opened, during a restore for

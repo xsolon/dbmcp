@@ -104,7 +104,9 @@ internal sealed class DatabaseTools
     [Description(
         "Shows the plan for one statement. Without analyze nothing runs. With analyze the statement runs inside a " +
         "transaction that is rolled back, and the plan shows real row counts and timings; on a read-only connection it " +
-        "must then be a read. Text with more than one statement is refused.")]
+        "must then be a read, and on SQL Server a SELECT, INSERT, UPDATE, DELETE or MERGE without EXEC. The rollback " +
+        "can't undo what runs outside that transaction, such as a sequence's next value. Text with more than one " +
+        "statement is refused.")]
     public Task<CallToolResult> ExplainQuery(
         [Description(ConnectionParameter)] string connection,
         [Description("One statement.")] string query,

@@ -105,6 +105,37 @@ public class SqlServerDecisionTableTests
         Assert.Equal(["EXPLAIN UPDATE dbo.t SET a = 1 COMMIT"], engine.Executed);
     }
 
+    /// <summary>Issue 26: on a connection that isn't read-only, analyze refused only COMMIT and its kin in the text, so
+    /// a COMMIT inside EXEC ended the transaction and kept the write.</summary>
+    [Theory]
+    [InlineData("sql-dev")]
+    [InlineData("sql-prod")]
+    public async Task Explain_analyze_refuses_dynamic_sql_before_opening_anything(string connection)
+    {
+        const string query = "EXEC('COMMIT; DELETE FROM dbo.t WHERE id = 6')";
+        var (runner, engine) = Runner();
+
+        McpException ex = await Assert.ThrowsAsync<McpException>(() =>
+            runner.ExplainQueryAsync(connection, query, null, true, CancellationToken.None));
+
+        Assert.StartsWith($"Refused on connection '{connection}': explain_query with analyze runs the statement", ex.Message);
+        Assert.Contains("starts with EXEC", ex.Message);
+        Assert.Equal(0, engine.CreateConnectionCalls);
+        Assert.Empty(engine.Executed);
+    }
+
+    [Fact]
+    public async Task Explain_without_analyze_still_plans_dynamic_sql()
+    {
+        const string query = "EXEC('COMMIT; DELETE FROM dbo.t WHERE id = 6')";
+        var (runner, engine) = Runner();
+
+        string plan = await runner.ExplainQueryAsync("sql-dev", query, null, false, CancellationToken.None);
+
+        Assert.Equal("plan for: " + query, plan);
+        Assert.Equal(["EXPLAIN " + query], engine.Executed);
+    }
+
     [Fact]
     public async Task Explain_analyze_on_a_read_only_connection_must_be_a_read()
     {

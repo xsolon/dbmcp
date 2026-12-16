@@ -218,6 +218,60 @@ public class StatementClassifierTests
         Assert.Null(StatementClassifier.Refusal(sql, SqlDialect.TSql, forExplainAnalyze: false));
     }
 
+    /// <summary>Issue 26: a COMMIT inside dynamic SQL or a procedure ended explain_query's transaction, and what ran
+    /// after it stayed. With analyze, SQL Server takes only a SELECT, INSERT, UPDATE, DELETE or MERGE without EXEC or a
+    /// pass-through query. Without analyze nothing runs, so the plan is still shown.</summary>
+    [Theory]
+    [InlineData("EXEC('COMMIT; DELETE FROM dbo.t WHERE id = 6')", "starts with EXEC")]
+    [InlineData("execute sp_executesql N'COMMIT; DELETE FROM dbo.t'", "starts with EXECUTE")]
+    [InlineData("sp_executesql N'COMMIT; DELETE FROM dbo.t'", "starts with sp_executesql (a procedure call)")]
+    [InlineData("app.cleanup 6", "starts with app.cleanup (a procedure call)")]
+    [InlineData("DECLARE @x int", "starts with DECLARE")]
+    [InlineData("TRUNCATE TABLE dbo.t", "starts with TRUNCATE")]
+    [InlineData("[dbo].[cleanup]", "starts with no keyword")]
+    [InlineData("INSERT INTO dbo.t EXEC dbo.p", "holds EXEC")]
+    [InlineData("INSERT dbo.t EXECUTE ('COMMIT; SELECT 1')", "holds EXECUTE")]
+    [InlineData("SELECT * FROM OPENQUERY(ls, 'DELETE FROM t; SELECT 1')", "holds OPENQUERY")]
+    [InlineData("SELECT * FROM OpenRowset('MSOLEDBSQL', 'Server=x;Trusted_Connection=yes', 'SELECT 1')", "holds OPENROWSET")]
+    [InlineData("DELETE FROM OPENDATASOURCE('MSOLEDBSQL', 'Server=x').db.dbo.t", "holds OPENDATASOURCE")]
+    public void Explain_analyze_on_TSql_refuses_what_runs_SQL_it_cant_read(string sql, string reason)
+    {
+        string? refusal = StatementClassifier.Refusal(sql, SqlDialect.TSql, forExplainAnalyze: true);
+
+        Assert.NotNull(refusal);
+        Assert.Contains("explain_query with analyze runs the statement inside a transaction that is rolled back", refusal);
+        Assert.Contains(reason, refusal);
+        Assert.Contains("Nothing was sent", refusal);
+        Assert.Null(StatementClassifier.Refusal(sql, SqlDialect.TSql, forExplainAnalyze: false));
+    }
+
+    [Theory]
+    [InlineData("SELECT * FROM dbo.t")]
+    [InlineData("select id from dbo.t where id = 6;")]
+    [InlineData("(SELECT 1) UNION (SELECT 2)")]
+    [InlineData(";WITH c AS (SELECT 1 AS x) SELECT x FROM c")]
+    [InlineData("WITH c AS (SELECT id FROM dbo.t) DELETE FROM c WHERE id = 6")]
+    [InlineData("INSERT dbo.t (id) VALUES (6)")]
+    [InlineData("UPDATE dbo.t SET a = 1 WHERE id = 6")]
+    [InlineData("DELETE FROM dbo.t WHERE id = 6")]
+    [InlineData("MERGE dbo.t AS t USING dbo.s AS s ON t.id = s.id WHEN MATCHED THEN DELETE;")]
+    [InlineData("/* EXEC x */ SELECT 'EXEC(''COMMIT'')' AS t -- EXEC y")]
+    [InlineData("SELECT [exec], \"execute\", exec_count, @exec, #exec FROM dbo.t")]
+    [InlineData("SELECT * FROM OPENJSON(N'[1]')")]
+    public void Explain_analyze_on_TSql_takes_a_plain_statement(string sql)
+    {
+        Assert.Null(StatementClassifier.Refusal(sql, SqlDialect.TSql, forExplainAnalyze: true));
+    }
+
+    [Theory]
+    [InlineData("EXECUTE prepared_delete")]
+    [InlineData("DELETE FROM t WHERE id = 6")]
+    public void Explain_analyze_on_Postgres_has_no_refusal_of_its_own(string sql)
+    {
+        // Postgres runs the statement as one statement of the protocol, in a transaction no statement can end.
+        Assert.Null(StatementClassifier.Refusal(sql, SqlDialect.Postgres, forExplainAnalyze: true));
+    }
+
     /// <summary>The reviewer's Postgres texts, each of which a read-only connection ran to the end before 1.3.4: the
     /// COMMIT ended dbmcp's rolled-back transaction and the DELETE stayed.</summary>
     public static TheoryData<string> PostgresRepros() => new()

@@ -60,6 +60,18 @@ internal static partial class StatementClassifier
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex TSqlTransactionControl();
 
+    /// <summary>The statements explain_query with analyze runs on SQL Server: the ones SET STATISTICS PROFILE plans,
+    /// with a WITH before them.</summary>
+    private static readonly string[] TSqlAnalyzeStarts = ["SELECT", "WITH", "INSERT", "UPDATE", "DELETE", "MERGE"];
+
+    /// <summary>What runs SQL the check can't read: EXEC in every form (a procedure, a string, sp_executesql,
+    /// INSERT … EXEC, EXEC … AT), and the pass-through rowset functions, whose text runs in another session. A COMMIT
+    /// in that SQL ends explain_query's rolled-back transaction, and what runs after it stays.</summary>
+    [GeneratedRegex(
+        @"(?<![\w@#$])(EXEC|EXECUTE|OPENQUERY|OPENROWSET|OPENDATASOURCE)(?![\w@#$])",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex TSqlHiddenCode();
+
     /// <summary>SET PARSEONLY in any form: refused on every connection.</summary>
     [GeneratedRegex(@"(?<![\w@#$])PARSEONLY(?![\w@#$])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex TSqlParseOnly();
@@ -109,10 +121,15 @@ internal static partial class StatementClassifier
     /// <summary>
     /// What no connection runs, whatever its policy, or null. T-SQL: <c>SET PARSEONLY</c>, because inside one batch a
     /// later <c>SET PARSEONLY OFF</c> applies when the batch is parsed, so the statements between them run (a
-    /// "parse-only" check has created a table this way, and left a transaction holding locks). With
-    /// <paramref name="forExplainAnalyze"/>, also a statement that ends or starts a transaction: explain_query runs it
-    /// inside a transaction that is rolled back, and a COMMIT in the text would end that transaction early.
+    /// "parse-only" check has created a table this way, and left a transaction holding locks).
     /// </summary>
+    /// <remarks>
+    /// With <paramref name="forExplainAnalyze"/>, explain_query runs the statement inside a transaction that is rolled
+    /// back, so on T-SQL it must be a SELECT, INSERT, UPDATE, DELETE or MERGE (a WITH may lead) that holds no word that
+    /// ends or starts a transaction, and nothing that runs SQL the check can't read: EXEC, or a pass-through rowset
+    /// function. A COMMIT inside dynamic SQL or a procedure ends that transaction early, and what runs after it stays
+    /// (Msg 266 follows, but the write is kept).
+    /// </remarks>
     public static string? Refusal(string text, SqlDialect dialect, bool forExplainAnalyze)
     {
         ArgumentNullException.ThrowIfNull(text);
@@ -129,11 +146,34 @@ internal static partial class StatementClassifier
                    "a plan without running anything";
         }
 
-        Match control = TSqlTransactionControl().Match(stripped);
-        if (forExplainAnalyze && control.Success)
+        return forExplainAnalyze ? TSqlAnalyzeRefusal(stripped) : null;
+    }
+
+    private const string AnalyzeRuns = "explain_query with analyze runs the statement inside a transaction that is rolled back";
+
+    private const string AnalyzeAlternative = "Nothing was sent. Without analyze, explain_query shows the plan and runs nothing";
+
+    /// <summary>Why explain_query with analyze can't run this T-SQL statement, or null.</summary>
+    private static string? TSqlAnalyzeRefusal(string statement)
+    {
+        Match control = TSqlTransactionControl().Match(statement);
+        if (control.Success)
         {
-            return $"explain_query with analyze runs the statement inside a transaction that is rolled back, and this text " +
-                   $"holds {Normalize(control.Value)}, which would end it early. Nothing was sent";
+            return $"{AnalyzeRuns}, and this text holds {Normalize(control.Value)}, which would end it early. Nothing was sent";
+        }
+
+        string first = FirstWord(statement, skip: ";(");
+        if (!TSqlAnalyzeStarts.Contains(first, StringComparer.OrdinalIgnoreCase))
+        {
+            return $"{AnalyzeRuns}, and on SQL Server it takes a SELECT, INSERT, UPDATE, DELETE or MERGE, with or without " +
+                   $"WITH. This one {StartReason(statement, first)}. {AnalyzeAlternative}";
+        }
+
+        Match hidden = TSqlHiddenCode().Match(statement);
+        if (hidden.Success)
+        {
+            return $"{AnalyzeRuns}, and this statement holds {hidden.Value.ToUpperInvariant()}, which runs SQL that can end " +
+                   $"that transaction early or run outside it. {AnalyzeAlternative}";
         }
 
         return null;
@@ -160,11 +200,7 @@ internal static partial class StatementClassifier
         string first = FirstWord(batch, skip: ";(");
         if (!TSqlReadStarts.Contains(first, StringComparer.OrdinalIgnoreCase))
         {
-            // A batch's first statement may call a procedure without EXEC: sp_rename …, app.rename_item ….
-            string name = FirstName(batch, skip: ";(");
-            return first.Length > 0 && (!IsKeywordLike(first) || name.Contains('.', StringComparison.Ordinal))
-                ? $"starts with {name} (a procedure call)"
-                : $"starts with {Describe(first)}";
+            return StartReason(batch, first);
         }
 
         Match phrase = TSqlWritePhrases().Match(batch);
@@ -204,6 +240,16 @@ internal static partial class StatementClassifier
         }
 
         return null;
+    }
+
+    /// <summary>"starts with UPDATE", or "starts with app.rename_item (a procedure call)": a batch's first statement
+    /// may call a procedure without EXEC (sp_rename …, app.rename_item …).</summary>
+    private static string StartReason(string batch, string first)
+    {
+        string name = FirstName(batch, skip: ";(");
+        return first.Length > 0 && (!IsKeywordLike(first) || name.Contains('.', StringComparison.Ordinal))
+            ? $"starts with {name} (a procedure call)"
+            : $"starts with {Describe(first)}";
     }
 
     /// <summary>

@@ -136,13 +136,11 @@ internal sealed class SqlServerEngine : IDbEngine
     public bool IsCommandTimeout(Exception exception) =>
         exception is SqlException sql && sql.Errors.Cast<SqlError>().Any(e => e.Number == TimeoutNumber);
 
-    public string DescribeFailure(Exception exception)
-    {
-        if (exception is not SqlException sql)
-        {
-            return exception.Message;
-        }
+    public string DescribeFailure(Exception exception) =>
+        exception is SqlException sql ? Describe(sql) : exception.Message;
 
+    private static string Describe(SqlException sql)
+    {
         List<SqlError> errors = sql.Errors.Cast<SqlError>().ToList();
         List<SqlError> shown = errors.Any(e => e.Class > 10) ? errors.Where(e => e.Class > 10).ToList() : errors;
         if (shown.Count == 0)
@@ -237,12 +235,18 @@ internal sealed class SqlServerEngine : IDbEngine
             OutputBuilder output = formatter.NewOutput();
             int sets;
             int affected;
-            await using (var command = new SqlCommand(query, sql, transaction) { CommandTimeout = options.TimeoutSeconds })
-            await using (SqlDataReader reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false))
+            try
             {
+                await using var command = new SqlCommand(query, sql, transaction) { CommandTimeout = options.TimeoutSeconds };
+                await using SqlDataReader reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
                 sets = await formatter.WriteResultSetsAsync(reader, options, output, cancellationToken).ConfigureAwait(false);
                 await reader.CloseAsync().ConfigureAwait(false);
                 affected = reader.RecordsAffected;
+            }
+            catch (SqlException ex) when (transaction is not null && !cancellationToken.IsCancellationRequested)
+            {
+                await ThrowIfEndedAsync(transaction, ex, cancellationToken).ConfigureAwait(false);
+                throw;
             }
 
             string? ending = null;
@@ -550,9 +554,10 @@ internal sealed class SqlServerEngine : IDbEngine
         await RunAsync(sql, transaction, "SET STATISTICS PROFILE ON", options, cancellationToken).ConfigureAwait(false);
         var rows = new List<string[]>();
         bool cut = false;
-        await using (var command = new SqlCommand(statement, sql, transaction) { CommandTimeout = options.TimeoutSeconds })
-        await using (SqlDataReader reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false))
+        try
         {
+            await using var command = new SqlCommand(statement, sql, transaction) { CommandTimeout = options.TimeoutSeconds };
+            await using SqlDataReader reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
             do
             {
                 // The statement's own result sets come first and are skipped; the profile sets have these columns.
@@ -563,6 +568,11 @@ internal sealed class SqlServerEngine : IDbEngine
                 }
             }
             while (await reader.NextResultAsync(cancellationToken).ConfigureAwait(false));
+        }
+        catch (SqlException ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            await ThrowIfEndedAsync(transaction, ex, cancellationToken).ConfigureAwait(false);
+            throw;
         }
 
         await RollBackAsync(transaction, cancellationToken).ConfigureAwait(false);
@@ -666,6 +676,28 @@ internal sealed class SqlServerEngine : IDbEngine
         catch (InvalidOperationException)
         {
             throw new McpException(TransactionEnded);
+        }
+    }
+
+    /// <summary>The note after a failure when the call's own transaction had already ended. The two can't be told
+    /// apart from here: SQL Server ends a transaction for some errors, rolling it back, and a COMMIT in what ran, a
+    /// trigger's say, ends it and keeps what came before.</summary>
+    internal const string TransactionEndedOnError =
+        "dbmcp's transaction had ended before dbmcp could roll it back. SQL Server ends a transaction for some errors, " +
+        "and so does a COMMIT or ROLLBACK in what ran, such as a trigger's. What ran may have been committed.";
+
+    /// <summary>
+    /// After a failure inside the call's own transaction: when that transaction has ended, the failure comes back with
+    /// <see cref="TransactionEndedOnError"/>, because what ran may have been committed. Returns when the transaction is
+    /// still open, or the session can't say; the caller rethrows, and closing the connection rolls back what is open.
+    /// </summary>
+    private static async Task ThrowIfEndedAsync(SqlTransaction transaction, SqlException failure, CancellationToken cancellationToken)
+    {
+        bool ended = transaction.Connection is not SqlConnection connection ||
+                     await TransactionCountAsync(connection, transaction, cancellationToken).ConfigureAwait(false) == 0;
+        if (ended)
+        {
+            throw new McpException($"{Describe(failure)}\n{TransactionEndedOnError}");
         }
     }
 

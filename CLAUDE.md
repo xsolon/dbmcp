@@ -62,6 +62,11 @@ built server and need no database. The SQL Server tests work in databases of the
 - **`StatementClassifier.Refusal` refuses `SET PARSEONLY` on every SQL Server connection.** A later
   `SET PARSEONLY OFF` in the same batch makes the statements between them run, and a "parse-only" check has created a
   table that way. Never loosen it without re-running the integration test that pins it.
+- **`explain_query` with `analyze` runs the statement in a transaction it rolls back.** On SQL Server,
+  `StatementClassifier.Refusal` takes only a `SELECT`, `INSERT`, `UPDATE`, `DELETE` or `MERGE` with no `EXEC`,
+  pass-through rowset function or transaction control, on every connection: a `COMMIT` in dynamic SQL ends the
+  transaction and keeps the write. When a statement fails after its transaction has ended, the engine says what ran
+  may have been committed.
 - **A connection per call**, with `Pooling=false`. An idle session holds nothing, no session state carries from one
   call to the next, and closing the connection rolls back whatever a batch left open.
 - **Calls queue** one at a time per Postgres login, because a role's CONNECTION LIMIT counts every database, and per

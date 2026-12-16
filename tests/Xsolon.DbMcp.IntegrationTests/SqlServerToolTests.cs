@@ -216,6 +216,130 @@ public sealed class SqlServerToolTests
         Assert.Equal(3, await ItemCountAsync());
     }
 
+    /// <summary>
+    /// Issue 26: on a connection that isn't read-only, explain_query with analyze ran EXEC('COMMIT; DELETE …'). The
+    /// COMMIT ended its rolled-back transaction, the DELETE stayed, and the reply was a bare Msg 266. Each text is now
+    /// refused before anything is sent, and every row stays.
+    /// </summary>
+    [SqlServerFact]
+    public async Task Explain_analyze_refuses_dynamic_sql_and_every_row_stays()
+    {
+        string[] texts =
+        [
+            "EXEC('COMMIT; DELETE FROM app.items WHERE id = 3')",
+            "sp_executesql N'COMMIT; DELETE FROM app.items WHERE id = 3'",
+            "INSERT app.items (id, name) EXEC('COMMIT; SELECT 9, N''nine''')",
+        ];
+        object? names = await _db.ScalarAsync("SELECT STRING_AGG(name, N',') WITHIN GROUP (ORDER BY id) FROM app.items");
+
+        foreach (string text in texts)
+        {
+            McpException ex = await Assert.ThrowsAsync<McpException>(() => _db.Runner.ExplainQueryAsync("ss", text, null, true, None));
+
+            Assert.StartsWith("Refused on connection 'ss': explain_query with analyze runs the statement", ex.Message);
+            Assert.Contains("Nothing was sent", ex.Message);
+            Assert.Equal(3, await ItemCountAsync());
+            Assert.Equal(names, await _db.ScalarAsync("SELECT STRING_AGG(name, N',') WITHIN GROUP (ORDER BY id) FROM app.items"));
+        }
+    }
+
+    /// <summary>
+    /// The guard behind that refusal, and what the bug did. The issue's text, sent straight to the engine as if the
+    /// check had missed it, deletes the row for good; the reply now says what ran may have been committed.
+    /// </summary>
+    [SqlServerFact]
+    public async Task Dynamic_sql_that_commits_under_analyze_is_said_to_have_maybe_committed()
+    {
+        await using (SqlConnection admin = await _db.OpenAdminAsync())
+        {
+            await SqlServerFixture.ExecuteAsync(admin, "CREATE TABLE app.dynamic_probe (i int); INSERT app.dynamic_probe VALUES (1), (2);");
+        }
+
+        try
+        {
+            var engine = new SqlServerEngine();
+            var limits = new LimitSettings();
+            string connection = engine.BuildConnectionString(SqlServerFixture.ConnectionString!, _db.Database, readOnly: false, limits);
+
+            McpException ex;
+            await using (DbConnection open = engine.CreateConnection(connection))
+            {
+                await open.OpenAsync();
+                ex = await Assert.ThrowsAsync<McpException>(() => engine.ExplainAsync(
+                    open, "EXEC('COMMIT; DELETE FROM app.dynamic_probe WHERE i = 1')", analyze: true, readOnly: false,
+                    new ExecuteOptions(10, 100, 30), new ResultFormatter(limits), None));
+            }
+
+            Assert.StartsWith("Msg 266,", ex.Message);
+            Assert.EndsWith(SqlServerEngine.TransactionEndedOnError, ex.Message);
+            Assert.Equal(1, Convert.ToInt32(await _db.ScalarAsync("SELECT count(*) FROM app.dynamic_probe")));
+        }
+        finally
+        {
+            await using SqlConnection admin = await _db.OpenAdminAsync();
+            await SqlServerFixture.ExecuteAsync(admin, "DROP TABLE IF EXISTS app.dynamic_probe");
+        }
+    }
+
+    /// <summary>
+    /// What no check of the text can see: a trigger that commits. Under analyze the DELETE fires it, the COMMIT keeps the
+    /// DELETE, and SQL Server fails the batch with Msg 3609. The reply says what ran may have been committed, and it
+    /// was. The same on a read-only connection's engine path, should its check ever let a write through.
+    /// </summary>
+    [SqlServerFact]
+    public async Task A_triggers_COMMIT_is_said_to_have_maybe_committed()
+    {
+        await using (SqlConnection admin = await _db.OpenAdminAsync())
+        {
+            await SqlServerFixture.ExecuteAsync(admin, "CREATE TABLE app.trigger_probe (i int); INSERT app.trigger_probe VALUES (1), (2), (3);");
+            await SqlServerFixture.ExecuteAsync(admin, "CREATE TRIGGER app.trigger_probe_commits ON app.trigger_probe AFTER DELETE AS COMMIT");
+        }
+
+        try
+        {
+            McpException analyze = await Assert.ThrowsAsync<McpException>(() =>
+                _db.Runner.ExplainQueryAsync("ss", "DELETE FROM app.trigger_probe WHERE i = 1", null, true, None));
+
+            var engine = new SqlServerEngine();
+            var limits = new LimitSettings();
+            string connection = engine.BuildConnectionString(SqlServerFixture.ConnectionString!, _db.Database, readOnly: true, limits);
+            McpException execute;
+            await using (DbConnection open = engine.CreateConnection(connection))
+            {
+                await open.OpenAsync();
+                execute = await Assert.ThrowsAsync<McpException>(() => engine.ExecuteAsync(
+                    open, "DELETE FROM app.trigger_probe WHERE i = 2", readOnly: true, new ExecuteOptions(10, 100, 30), new ResultFormatter(limits), None));
+            }
+
+            Assert.Contains("Msg 3609,", analyze.Message);
+            Assert.EndsWith(SqlServerEngine.TransactionEndedOnError, analyze.Message);
+            Assert.Contains("Msg 3609,", execute.Message);
+            Assert.EndsWith(SqlServerEngine.TransactionEndedOnError, execute.Message);
+            Assert.Equal(1, Convert.ToInt32(await _db.ScalarAsync("SELECT count(*) FROM app.trigger_probe")));
+        }
+        finally
+        {
+            await using SqlConnection admin = await _db.OpenAdminAsync();
+            await SqlServerFixture.ExecuteAsync(admin, "DROP TABLE IF EXISTS app.trigger_probe");
+        }
+    }
+
+    /// <summary>An ordinary error leaves the call's transaction open, so the reply is the error alone, and the rollback
+    /// undoes what ran before it.</summary>
+    [SqlServerFact]
+    public async Task An_ordinary_error_in_the_rolled_back_transaction_says_nothing_more()
+    {
+        McpException analyze = await Assert.ThrowsAsync<McpException>(() =>
+            _db.Runner.ExplainQueryAsync("ss", "INSERT app.items (id, name) VALUES (4, N'four'), (1, N'again')", null, true, None));
+        McpException readOnly = await Assert.ThrowsAsync<McpException>(() => Run("ss-ro", "SELECT 1; SELECT * FROM app.nothing"));
+
+        Assert.StartsWith("Msg 2627,", analyze.Message);
+        Assert.DoesNotContain("may have been committed", analyze.Message);
+        Assert.StartsWith("Msg 208,", readOnly.Message);
+        Assert.DoesNotContain("may have been committed", readOnly.Message);
+        Assert.Equal(3, await ItemCountAsync());
+    }
+
     [SqlServerFact]
     public async Task Explain_refuses_two_statements_and_runs_neither()
     {
