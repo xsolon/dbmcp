@@ -14,6 +14,25 @@ public class SqlServerEngineTests
 
     private readonly SqlServerEngine _engine = new();
 
+    /// <summary>Issue 30: the largest limits make a string, a connection and a command SqlClient takes.</summary>
+    [Fact]
+    public void The_largest_limits_make_a_string_SqlClient_takes()
+    {
+        var limits = new LimitSettings
+        {
+            CommandTimeoutSeconds = LimitSettings.TimeoutMaximum,
+            ConnectTimeoutSeconds = LimitSettings.ConnectTimeoutMaximum,
+        };
+
+        string built = _engine.BuildConnectionString("Server=ss1.example;User ID=dev_x;Database=app", null, readOnly: true, limits);
+        using var connection = (SqlConnection)_engine.CreateConnection(built);
+        using var command = new SqlCommand("SELECT 1", connection) { CommandTimeout = LimitSettings.TimeoutMaximum };
+
+        Assert.Equal(LimitSettings.TimeoutMaximum, new SqlConnectionStringBuilder(built).CommandTimeout);
+        Assert.Equal(LimitSettings.ConnectTimeoutMaximum, connection.ConnectionTimeout);
+        Assert.Equal(LimitSettings.TimeoutMaximum, command.CommandTimeout);
+    }
+
     [Fact]
     public void The_database_is_swapped_in_and_the_policy_is_forced()
     {

@@ -54,7 +54,8 @@
   },
 
   // Optional. These are the defaults. They keep a call inside Claude Code's 120-second foreground window, and a reply
-  // under the 50,000 characters at which Claude Code writes a reply to a file. Uncomment a line to change a limit.
+  // under the 50,000 characters at which Claude Code writes a reply to a file. Uncomment a line to change a limit. The
+  // README, under Limits, gives each one's maximum.
   "Limits": {
     // "CommandTimeoutSeconds": 90,         // a statement's default timeout
     // "CommandTimeoutCeilingSeconds": 600, // the most a call's timeoutSeconds may ask for

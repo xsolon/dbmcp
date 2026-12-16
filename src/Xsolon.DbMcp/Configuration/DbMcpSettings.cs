@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Xsolon.DbMcp.Output;
 
 namespace Xsolon.DbMcp.Configuration;
 
@@ -39,6 +40,21 @@ internal sealed class LimitSettings
 {
     /// <summary>Npgsql's largest connect timeout.</summary>
     internal const int ConnectTimeoutMaximum = 1024;
+
+    /// <summary>The largest statement timeout, timeout ceiling and call budget: a day. A call's budget, at most this
+    /// plus a timeout ceiling, stays far inside what a cancellation timer takes (about 49 days), and inside an
+    /// <c>int</c> however it is added up.</summary>
+    internal const int TimeoutMaximum = 86_400;
+
+    /// <summary>The largest MaxRows and MaxRowsCeiling.</summary>
+    internal const int RowsMaximum = 1_000_000;
+
+    /// <summary>The largest MaxCellLength and MaxOutputChars.</summary>
+    internal const int CharsMaximum = 10_000_000;
+
+    /// <summary>The smallest MaxOutputChars: room for the reply's notes, which <see cref="OutputBuilder"/> keeps
+    /// apart from its content, twice over.</summary>
+    internal const int MaxOutputCharsMinimum = OutputBuilder.NoteReserve * 2;
 
     public int CommandTimeoutSeconds { get; set; } = 90;
     public int CommandTimeoutCeilingSeconds { get; set; } = 600;
@@ -385,7 +401,7 @@ internal sealed partial class DbMcpSettings
                 continue;
             }
 
-            if (property.Value.ValueKind != JsonValueKind.Number || !property.Value.TryGetInt32(out int value) || value <= 0)
+            if (!TryGetWholeNumber(property.Value, out int value) || value <= 0)
             {
                 warnings.Add($"Limits.{property.Name} must be a whole number above 0; its default applies");
                 continue;
@@ -405,10 +421,19 @@ internal sealed partial class DbMcpSettings
             }
         }
 
-        if (limits.ConnectTimeoutSeconds > LimitSettings.ConnectTimeoutMaximum)
+        foreach ((string name, int maximum, Func<LimitSettings, int> get, Action<LimitSettings, int> set) in Maxima)
         {
-            warnings.Add($"Limits.ConnectTimeoutSeconds is capped at {LimitSettings.ConnectTimeoutMaximum}");
-            limits.ConnectTimeoutSeconds = LimitSettings.ConnectTimeoutMaximum;
+            if (get(limits) > maximum)
+            {
+                warnings.Add($"Limits.{name} is capped at {Number(maximum)}");
+                set(limits, maximum);
+            }
+        }
+
+        if (limits.MaxOutputChars < LimitSettings.MaxOutputCharsMinimum)
+        {
+            warnings.Add($"Limits.MaxOutputChars is raised to its minimum, {Number(LimitSettings.MaxOutputCharsMinimum)}, which leaves room for the reply's notes");
+            limits.MaxOutputChars = LimitSettings.MaxOutputCharsMinimum;
         }
 
         if (limits.CommandTimeoutCeilingSeconds < limits.CommandTimeoutSeconds)
@@ -437,6 +462,45 @@ internal sealed partial class DbMcpSettings
 
         return limits;
     }
+
+    /// <summary>Each limit's largest value. A larger one is capped to it, with a warning.</summary>
+    private static readonly (string Name, int Maximum, Func<LimitSettings, int> Get, Action<LimitSettings, int> Set)[] Maxima =
+    [
+        ("CommandTimeoutSeconds", LimitSettings.TimeoutMaximum, l => l.CommandTimeoutSeconds, (l, v) => l.CommandTimeoutSeconds = v),
+        ("CommandTimeoutCeilingSeconds", LimitSettings.TimeoutMaximum, l => l.CommandTimeoutCeilingSeconds, (l, v) => l.CommandTimeoutCeilingSeconds = v),
+        ("ToolCallTimeoutSeconds", LimitSettings.TimeoutMaximum, l => l.ToolCallTimeoutSeconds, (l, v) => l.ToolCallTimeoutSeconds = v),
+        ("ConnectTimeoutSeconds", LimitSettings.ConnectTimeoutMaximum, l => l.ConnectTimeoutSeconds, (l, v) => l.ConnectTimeoutSeconds = v),
+        ("MaxRows", LimitSettings.RowsMaximum, l => l.MaxRows, (l, v) => l.MaxRows = v),
+        ("MaxRowsCeiling", LimitSettings.RowsMaximum, l => l.MaxRowsCeiling, (l, v) => l.MaxRowsCeiling = v),
+        ("MaxCellLength", LimitSettings.CharsMaximum, l => l.MaxCellLength, (l, v) => l.MaxCellLength = v),
+        ("MaxOutputChars", LimitSettings.CharsMaximum, l => l.MaxOutputChars, (l, v) => l.MaxOutputChars = v),
+    ];
+
+    /// <summary>A JSON number with no fraction. One past an <c>int</c> reads as <see cref="int.MaxValue"/>, so that
+    /// it is capped like any other value above its limit's maximum.</summary>
+    private static bool TryGetWholeNumber(JsonElement element, out int value)
+    {
+        value = 0;
+        if (element.ValueKind != JsonValueKind.Number)
+        {
+            return false;
+        }
+
+        if (element.TryGetInt32(out value))
+        {
+            return true;
+        }
+
+        if (element.TryGetDecimal(out decimal number) && number == decimal.Truncate(number) && number > int.MaxValue)
+        {
+            value = int.MaxValue;
+            return true;
+        }
+
+        return false;
+    }
+
+    private static string Number(int value) => value.ToString("N0", CultureInfo.InvariantCulture);
 
     /// <summary>
     /// The names one JSON object gives, and how often. The parser keeps every copy of a name given twice, and the

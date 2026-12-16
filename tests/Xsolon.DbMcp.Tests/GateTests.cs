@@ -339,6 +339,25 @@ public class GateTests
         Assert.Equal(0, gate.QueueCount);
     }
 
+    /// <summary>Issue 30's repro: every limit at the largest int, and a call that asks for the largest timeout. Before
+    /// the caps, every call failed as the cancellation timer refused the budget.</summary>
+    [Fact]
+    public async Task A_call_runs_with_every_limit_set_to_the_largest_int()
+    {
+        string json = """
+            { "Connections": { "dev": { "Engine": "postgres", "ConnectionString": "server=pg1;user=dev_x;database=app" } },
+              "Limits": { "CommandTimeoutSeconds": 2147483647, "CommandTimeoutCeilingSeconds": 2147483647,
+                          "ToolCallTimeoutSeconds": 2147483647, "ConnectTimeoutSeconds": 2147483647, "MaxRows": 2147483647,
+                          "MaxRowsCeiling": 2147483647, "MaxCellLength": 2147483647, "MaxOutputChars": 2147483647 } }
+            """;
+        var (runner, engine, _) = Fixtures.Runner(json);
+
+        string result = await runner.ExecuteQueryAsync("dev", "SELECT 1", null, int.MaxValue, int.MaxValue, int.MaxValue, CancellationToken.None);
+
+        Assert.Equal("ran: SELECT 1", result);
+        Assert.Equal(["SELECT 1"], engine.Executed);
+    }
+
     [Fact]
     public async Task A_call_the_client_cancels_is_cancelled_not_timed_out()
     {

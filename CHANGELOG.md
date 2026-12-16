@@ -3,6 +3,29 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.5] - 2026-12-16
+
+### Fixed
+
+- A limit had no maximum, and a very large timeout made every call fail with an `ArgumentOutOfRangeException`, as
+  the call's cancellation timer refused its budget. Each limit now has a maximum, and a larger value is capped, with
+  a warning on stderr: 86,400 for the three timeouts, 1,024 for `ConnectTimeoutSeconds` as before, 1,000,000 for
+  `MaxRows` and `MaxRowsCeiling`, and 10,000,000 for `MaxCellLength` and `MaxOutputChars`. A whole number too large
+  for a 32-bit integer is capped too, where it used to keep its default as if it weren't a number.
+- A `MaxOutputChars` below 1,200 was raised to 1,200 without a word, and messages quoted the smaller value. It is now
+  raised as the settings load, with a warning on stderr, and messages quote 1,200.
+
+### Changed
+
+- The warning for a `ConnectTimeoutSeconds` above its maximum writes the number as `1,024`, as the other limits'
+  warnings do.
+
+### Tests
+
+- Unit tests pin each limit's cap and its warning, a number past a 32-bit integer, a fraction, the `MaxOutputChars`
+  floor, the largest call budget, a string each provider takes at the largest limits, and the issue's repro: a call
+  with every limit at the largest integer.
+
 ## [1.4.4] - 2026-12-16
 
 ### Fixed

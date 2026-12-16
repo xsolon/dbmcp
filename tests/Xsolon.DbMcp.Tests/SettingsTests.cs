@@ -310,7 +310,7 @@ public class SettingsTests
         Assert.Contains(settings.Warnings, w => w.Contains("Limits.MaxRows"));
         Assert.Contains(settings.Warnings, w => w.Contains("Limits.MaxCellLength"));
         Assert.Contains(settings.Warnings, w => w.Contains("unknown limit 'Bogus'"));
-        Assert.Contains(settings.Warnings, w => w.Contains("capped at 1024"));
+        Assert.Contains(settings.Warnings, w => w.Contains("Limits.ConnectTimeoutSeconds is capped at 1,024"));
     }
 
     [Fact]
@@ -326,6 +326,91 @@ public class SettingsTests
         Assert.Equal(220, settings.Limits.ToolCallTimeoutSeconds);
         Assert.Equal(9000, settings.Limits.MaxRowsCeiling);
         Assert.Equal(40000, settings.Limits.MaxCellLength);
+    }
+
+    /// <summary>Issue 30: a limit had no maximum, and a large timeout made every call fail as the cancellation timer
+    /// refused the budget. Each limit above its maximum is capped, with a warning.</summary>
+    [Theory]
+    [InlineData("CommandTimeoutSeconds", 86_400, "86,400")]
+    [InlineData("CommandTimeoutCeilingSeconds", 86_400, "86,400")]
+    [InlineData("ToolCallTimeoutSeconds", 86_400, "86,400")]
+    [InlineData("ConnectTimeoutSeconds", 1024, "1,024")]
+    [InlineData("MaxRows", 1_000_000, "1,000,000")]
+    [InlineData("MaxRowsCeiling", 1_000_000, "1,000,000")]
+    [InlineData("MaxCellLength", 10_000_000, "10,000,000")]
+    [InlineData("MaxOutputChars", 10_000_000, "10,000,000")]
+    public void A_limit_above_its_maximum_is_capped_with_a_warning(string name, int maximum, string said)
+    {
+        // A MaxCellLength above MaxOutputChars is lowered to it, so that one goes with a MaxOutputChars as large.
+        string also = name == "MaxCellLength" ? """, "MaxOutputChars": 10000000""" : "";
+        DbMcpSettings settings = Fixtures.Parse($$"""{ "Connections": {}, "Limits": { "{{name}}": 2147483647{{also}} } }""");
+
+        int value = (int)typeof(LimitSettings).GetProperty(name)!.GetValue(settings.Limits)!;
+        Assert.Equal(maximum, value);
+        Assert.Contains($"Limits.{name} is capped at {said}", settings.Warnings);
+    }
+
+    /// <summary>A whole number past an int is capped like any other, not treated as a bad value.</summary>
+    [Theory]
+    [InlineData("3000000000")]
+    [InlineData("1e12")]
+    [InlineData("99999999999999999999999")]
+    public void A_whole_number_past_an_int_is_capped(string json)
+    {
+        DbMcpSettings settings = Fixtures.Parse($$"""{ "Connections": {}, "Limits": { "MaxRowsCeiling": {{json}} } }""");
+
+        Assert.Equal(1_000_000, settings.Limits.MaxRowsCeiling);
+        Assert.Equal(["Limits.MaxRowsCeiling is capped at 1,000,000"], settings.Warnings);
+    }
+
+    [Theory]
+    [InlineData("2.5")]
+    [InlineData("1e400")]
+    [InlineData("\"86400\"")]
+    public void A_limit_that_isnt_a_whole_number_keeps_its_default(string json)
+    {
+        DbMcpSettings settings = Fixtures.Parse($$"""{ "Connections": {}, "Limits": { "MaxRows": {{json}} } }""");
+
+        Assert.Equal(200, settings.Limits.MaxRows);
+        Assert.Equal(["Limits.MaxRows must be a whole number above 0; its default applies"], settings.Warnings);
+    }
+
+    /// <summary>Issue 31: a MaxOutputChars below the reply's room for notes was raised without a word, and messages
+    /// quoted the smaller value.</summary>
+    [Fact]
+    public void A_MaxOutputChars_below_its_minimum_is_raised_with_a_warning()
+    {
+        DbMcpSettings settings = Fixtures.Parse("""{ "Connections": {}, "Limits": { "MaxOutputChars": 500, "MaxCellLength": 400 } }""");
+
+        Assert.Equal(1200, settings.Limits.MaxOutputChars);
+        Assert.Equal("1,200", settings.Limits.MaxOutputCharsText);
+        Assert.Equal(400, settings.Limits.MaxCellLength);
+        Assert.Equal(["Limits.MaxOutputChars is raised to its minimum, 1,200, which leaves room for the reply's notes"], settings.Warnings);
+    }
+
+    /// <summary>The largest limits leave a call's budget inside an int and inside what a cancellation timer takes.</summary>
+    [Fact]
+    public void The_largest_budget_fits_a_cancellation_timer()
+    {
+        var limits = new LimitSettings
+        {
+            CommandTimeoutSeconds = LimitSettings.TimeoutMaximum,
+            CommandTimeoutCeilingSeconds = LimitSettings.TimeoutMaximum,
+            ToolCallTimeoutSeconds = LimitSettings.TimeoutMaximum + 20,
+        };
+        var stretched = new LimitSettings
+        {
+            CommandTimeoutSeconds = 1,
+            CommandTimeoutCeilingSeconds = LimitSettings.TimeoutMaximum,
+            ToolCallTimeoutSeconds = LimitSettings.TimeoutMaximum,
+        };
+
+        foreach (int budget in new[] { limits.CallBudgetSeconds(LimitSettings.TimeoutMaximum), stretched.CallBudgetSeconds(LimitSettings.TimeoutMaximum) })
+        {
+            Assert.InRange(budget, 1, LimitSettings.TimeoutMaximum * 2);
+            using var timer = new System.Threading.CancellationTokenSource();
+            timer.CancelAfter(TimeSpan.FromSeconds(budget));
+        }
     }
 
     [Fact]

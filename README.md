@@ -243,18 +243,22 @@ every setting.
 
 ### Limits
 
-| Limit | Default | |
-|---|---|---|
-| `CommandTimeoutSeconds` | 90 | A statement's default timeout. |
-| `CommandTimeoutCeilingSeconds` | 600 | The most a call's `timeoutSeconds` may ask for. |
-| `ToolCallTimeoutSeconds` | 110 | The whole call: waiting its turn, connecting and the statement. A call with a longer `timeoutSeconds` gets that much more. A call that runs past it says which of the three it was doing. On Postgres, a server that takes the connection but never answers holds the call until `ConnectTimeoutSeconds`, even past this, because Npgsql waits that long. |
-| `ConnectTimeoutSeconds` | 15 | Opening a connection (Npgsql's maximum is 1024). |
-| `MaxRows` | 200 | Rows shown per result set. |
-| `MaxRowsCeiling` | 5000 | The most a call's `maxRows` may ask for. |
-| `MaxCellLength` | 500 | Characters shown per value, then `…`. |
-| `MaxOutputChars` | 40000 | The whole reply. |
+| Limit | Default | Maximum | |
+|---|---|---|---|
+| `CommandTimeoutSeconds` | 90 | 86,400 | A statement's default timeout. |
+| `CommandTimeoutCeilingSeconds` | 600 | 86,400 | The most a call's `timeoutSeconds` may ask for. |
+| `ToolCallTimeoutSeconds` | 110 | 86,400 | The whole call: waiting its turn, connecting and the statement. A call with a longer `timeoutSeconds` gets that much more. A call that runs past it says which of the three it was doing. On Postgres, a server that takes the connection but never answers holds the call until `ConnectTimeoutSeconds`, even past this, because Npgsql waits that long. |
+| `ConnectTimeoutSeconds` | 15 | 1,024 | Opening a connection. The maximum is Npgsql's. |
+| `MaxRows` | 200 | 1,000,000 | Rows shown per result set. |
+| `MaxRowsCeiling` | 5000 | 1,000,000 | The most a call's `maxRows` may ask for. |
+| `MaxCellLength` | 500 | 10,000,000 | Characters shown per value, then `…`. |
+| `MaxOutputChars` | 40000 | 10,000,000 | The whole reply. At least 1,200, which leaves room for the reply's notes. |
 
-A limit that isn't a whole number above 0, or that `Limits` gives twice, keeps its default, and stderr says so.
+A limit that isn't a whole number above 0, or that `Limits` gives twice, keeps its default, and stderr says so. A
+limit above its maximum is capped, and a `MaxOutputChars` below 1,200 is raised to it, with a warning on stderr.
+Limits that don't fit together are also put right, with a warning: `CommandTimeoutCeilingSeconds` is raised to
+`CommandTimeoutSeconds`, a `ToolCallTimeoutSeconds` that isn't above `CommandTimeoutSeconds` is set to it plus 20,
+`MaxRowsCeiling` is raised to `MaxRows`, and `MaxCellLength` is lowered to `MaxOutputChars`.
 
 The defaults keep a call inside Claude Code's 120-second foreground window, past which Claude Code moves the call to
 a background task. They also keep a reply under 50,000 characters, past which Claude Code writes the result to a file.
