@@ -335,7 +335,7 @@ internal sealed class ToolRunner
 
     private ExecuteOptions Options(int? maxRows, int? maxCellLength, int? timeoutSeconds) => new(
         Math.Clamp(maxRows ?? Limits.MaxRows, 1, Limits.MaxRowsCeiling),
-        Math.Clamp(maxCellLength ?? Limits.MaxCellLength, 1, Limits.MaxOutputChars),
+        Math.Clamp(maxCellLength ?? Limits.MaxCellLength, 1, Limits.CellLengthCeiling),
         Math.Clamp(timeoutSeconds ?? Limits.CommandTimeoutSeconds, 1, Limits.CommandTimeoutCeilingSeconds));
 
     /// <summary>

@@ -341,10 +341,10 @@ internal sealed class PostgresEngine : IDbEngine
 
             if (heard.Count > 0)
             {
-                AppendLineOrNote(output, "Notices:");
+                AppendLineOrNote(output, "Notices:", NoteWeight.Detail);
                 foreach (string notice in heard)
                 {
-                    AppendLineOrNote(output, "- " + notice);
+                    AppendLineOrNote(output, "- " + notice, NoteWeight.Detail);
                 }
             }
 
@@ -626,5 +626,6 @@ internal sealed class PostgresEngine : IDbEngine
         return transaction;
     }
 
-    private static void AppendLineOrNote(OutputBuilder output, string line) => CatalogReader.AppendLineOrNote(output, line);
+    private static void AppendLineOrNote(OutputBuilder output, string line, NoteWeight weight = NoteWeight.Normal) =>
+        CatalogReader.AppendLineOrNote(output, line, weight);
 }

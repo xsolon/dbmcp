@@ -17,7 +17,7 @@ public sealed class PostgresFactAttribute : FactAttribute
 {
     public PostgresFactAttribute()
     {
-        if (string.IsNullOrWhiteSpace(PostgresFixture.ConnectionString))
+        if (string.IsNullOrWhiteSpace(PostgresFixture.ConnectionString) && !DatabaseTests.Required)
         {
             Skip = "DBMCP_TEST_POSTGRES is not set: run docker compose up -d --wait, then set the variable (README, Testing)";
         }
@@ -50,6 +50,7 @@ public sealed class PostgresFixture : IAsyncLifetime
     {
         if (string.IsNullOrWhiteSpace(ConnectionString))
         {
+            DatabaseTests.ThrowIfRequired("DBMCP_TEST_POSTGRES");
             return;
         }
 

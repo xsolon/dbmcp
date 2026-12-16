@@ -26,7 +26,7 @@ internal static class Program
     {
         if (args.Length != 3 || args[0] != "serve" || args[1] != "--settings")
         {
-            Console.Error.WriteLine("usage: Xsolon.DbMcp serve --settings <file>");
+            Console.Error.WriteLine("usage: dbmcp serve --settings <file>");
             return ExitUsage;
         }
 

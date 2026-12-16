@@ -3,6 +3,32 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.7] - 2026-12-16
+
+### Fixed
+
+- A row wider than the room left in a reply showed no rows and advised a `maxCellLength` "up to" `MaxOutputChars`,
+  which can never fit. With `MaxOutputChars` 2,000, `SELECT repeat('y', 3000)` with a `maxCellLength` of 40,000
+  said "pass maxCellLength, up to 2000". A call's `maxCellLength`, and `MaxCellLength` in the settings, now stop at
+  the longest value a reply can show, `MaxOutputChars` less 700, so that row shows, cut at 1,300 characters, and the
+  note about cut values advises no more than that. A first row that is still too wide, of several long values, says
+  which `maxCellLength` fits: "Pass maxCellLength N or less, or select fewer columns." A later result set that
+  doesn't fit says where it stopped, as before, since it met only what the earlier ones left.
+- The notes at the end of a reply share 600 characters, and those that didn't fit were dropped without a word, last
+  first. Twenty `PRINT` messages could push out the note that the batch left a transaction open and that it was
+  rolled back. That note is now always kept. When the notes don't all fit, the server's messages and notices are left
+  out first, the others keep their order, and a last line says how many notes were left out.
+- The usage line said `usage: Xsolon.DbMcp serve --settings <file>`. It now names the command, `dbmcp serve`.
+- CI passed when the database tests skipped, so a misnamed variable would have let a release through untested. The
+  Linux jobs of ci.yml and release.yml set `DBMCP_TEST_REQUIRE_DATABASES=true`, which makes a database test fail,
+  not skip, when its variable is missing.
+
+### Tests
+
+- Unit tests for which notes are kept, the advice for a row too wide and the cell length ceiling. Integration tests
+  for the issue's repro on Postgres, and for a full reply of `PRINT` messages that still says the open transaction was
+  rolled back on SQL Server. The usage smoke test checks the line.
+
 ## [1.4.6] - 2026-12-16
 
 ### Fixed

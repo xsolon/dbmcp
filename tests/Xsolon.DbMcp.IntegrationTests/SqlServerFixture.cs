@@ -17,7 +17,7 @@ public sealed class SqlServerFactAttribute : FactAttribute
 {
     public SqlServerFactAttribute()
     {
-        if (string.IsNullOrWhiteSpace(SqlServerFixture.ConnectionString))
+        if (string.IsNullOrWhiteSpace(SqlServerFixture.ConnectionString) && !DatabaseTests.Required)
         {
             Skip = "DBMCP_TEST_SQLSERVER is not set: run docker compose up -d --wait, then set the variable (README, Testing)";
         }
@@ -54,6 +54,7 @@ public sealed class SqlServerFixture : IAsyncLifetime
     {
         if (string.IsNullOrWhiteSpace(ConnectionString))
         {
+            DatabaseTests.ThrowIfRequired("DBMCP_TEST_SQLSERVER");
             return;
         }
 

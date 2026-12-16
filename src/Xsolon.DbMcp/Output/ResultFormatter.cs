@@ -13,6 +13,19 @@ using Xsolon.DbMcp.Connections;
 
 namespace Xsolon.DbMcp.Output;
 
+/// <summary>How much a note matters when the reserve can't hold every note.</summary>
+internal enum NoteWeight
+{
+    /// <summary>A line of what the server said: its messages, notices and PRINT output. Left out first.</summary>
+    Detail,
+
+    /// <summary>Where the reply stopped, what was cut, the rows affected.</summary>
+    Normal,
+
+    /// <summary>What became of a transaction the batch left open. Never left out.</summary>
+    Essential,
+}
+
 /// <summary>
 /// A reply that stops at a size. Content goes in until the next line would pass the limit; a reserve at the end is
 /// kept for the notes that say where and why it stopped, so the whole reply never passes MaxOutputChars.
@@ -21,8 +34,15 @@ internal sealed class OutputBuilder
 {
     internal const int NoteReserve = 600;
 
+    /// <summary>The room kept for the line that says how many notes were left out.</summary>
+    private const int LeftOutRoom = 40;
+
+    /// <summary>A note that doesn't fit is cut to the room left when at least this much is left, and left out
+    /// otherwise.</summary>
+    private const int ShortestCut = 40;
+
     private readonly StringBuilder _content = new();
-    private readonly StringBuilder _notes = new();
+    private readonly List<(string Text, NoteWeight Weight)> _notes = [];
     private readonly int _maxChars;
 
     public OutputBuilder(int maxChars)
@@ -32,6 +52,9 @@ internal sealed class OutputBuilder
 
     /// <summary>The content limit was reached: nothing more goes in, and the caller says where it stopped.</summary>
     public bool IsFull { get; private set; }
+
+    /// <summary>The characters content may still take, its line break included.</summary>
+    public int Room => _maxChars - NoteReserve - _content.Length;
 
     public bool TryAppendLine(string line)
     {
@@ -50,22 +73,70 @@ internal sealed class OutputBuilder
         return true;
     }
 
-    /// <summary>A note at the end. Notes share the reserve; one that doesn't fit is cut.</summary>
-    public void AppendNote(string note)
-    {
-        int room = NoteReserve - _notes.Length - 1;
-        if (room <= 1)
-        {
-            return;
-        }
-
-        _notes.Append(note.Length <= room ? note : note[..(room - 1)] + "…").Append('\n');
-    }
+    /// <summary>A note at the end. Notes share the reserve: see <see cref="Notes"/> for which are kept.</summary>
+    public void AppendNote(string note, NoteWeight weight = NoteWeight.Normal) => _notes.Add((note, weight));
 
     public override string ToString()
     {
-        string text = _notes.Length == 0 ? _content.ToString() : _content.ToString() + "\n" + _notes;
+        string notes = Notes();
+        string text = notes.Length == 0 ? _content.ToString() : _content.ToString() + "\n" + notes;
         return text.TrimEnd('\n');
+    }
+
+    /// <summary>
+    /// The notes that fit the reserve, in the order they were given. When they don't all fit, the essential ones go
+    /// in first, then the normal ones, then the details, and a last line says how many were left out. A note that
+    /// doesn't fit is cut to the room left, if that is enough to read, and left out otherwise. An essential note is
+    /// short, so they all fit.
+    /// </summary>
+    private string Notes()
+    {
+        if (_notes.Sum(n => n.Text.Length + 1) <= NoteReserve)
+        {
+            return string.Concat(_notes.Select(n => n.Text + "\n"));
+        }
+
+        var kept = new string?[_notes.Count];
+        int room = NoteReserve - LeftOutRoom;
+        foreach (NoteWeight weight in new[] { NoteWeight.Essential, NoteWeight.Normal, NoteWeight.Detail })
+        {
+            for (int i = 0; i < _notes.Count; i++)
+            {
+                (string text, NoteWeight w) = _notes[i];
+                if (w != weight)
+                {
+                    continue;
+                }
+
+                if (text.Length + 1 <= room)
+                {
+                    kept[i] = text;
+                    room -= text.Length + 1;
+                }
+                else if (room >= ShortestCut || weight == NoteWeight.Essential)
+                {
+                    kept[i] = text[..Math.Max(0, Math.Min(text.Length, room - 2))] + "…";
+                    room -= kept[i]!.Length + 1;
+                }
+            }
+        }
+
+        int left = kept.Count(k => k is null);
+        var notes = new StringBuilder();
+        foreach (string? text in kept)
+        {
+            if (text is not null)
+            {
+                notes.Append(text).Append('\n');
+            }
+        }
+
+        if (left > 0)
+        {
+            notes.Append(left == 1 ? "(1 more note didn't fit.)" : $"({left} more notes didn't fit.)").Append('\n');
+        }
+
+        return notes.ToString();
     }
 }
 
@@ -129,23 +200,43 @@ internal sealed class ResultFormatter
                 : rows.Count == 1 ? "1 row" : $"{rows.Count} rows";
             output.TryAppendLine($"Result set {set}: {count}");
             WriteTable(output, headers, rows, out int written);
+            // The first result set has the reply to itself, so a first row that doesn't fit is too wide for any reply
+            // of this size, and a smaller maxCellLength is what fits. A later one may only have met what earlier sets left.
+            bool rowTooWide = output.IsFull && set == 1 && written == 0 && rows.Count > 0;
             if (output.IsFull)
             {
-                output.AppendNote($"Output stopped at {Limits.MaxOutputCharsText} characters, in result set {set} after row {written} of {rows.Count}. Narrow the query, select fewer columns or lower maxCellLength.");
+                output.AppendNote(rowTooWide
+                    ? $"Output stopped at {Limits.MaxOutputCharsText} characters, in result set {set}: its first row is wider than the room left in the reply. {FirstRowAdvice(output.Room, headers.Length, options.MaxCellLength)}"
+                    : $"Output stopped at {Limits.MaxOutputCharsText} characters, in result set {set} after row {written} of {rows.Count}. Narrow the query, select fewer columns or lower maxCellLength.");
             }
             else
             {
                 output.TryAppendLine("");
             }
 
-            if (cut)
+            if (cut && !rowTooWide)
             {
-                output.AppendNote($"Values longer than {options.MaxCellLength} characters were cut (…); pass maxCellLength, up to {Limits.MaxOutputChars}, to see more.");
+                output.AppendNote(options.MaxCellLength < Limits.CellLengthCeiling
+                    ? $"Values longer than {options.MaxCellLength} characters were cut (…); pass maxCellLength, up to {Limits.CellLengthCeiling}, to see more."
+                    : $"Values longer than {options.MaxCellLength} characters were cut (…), the longest a value can be in a reply of {Limits.MaxOutputCharsText} characters.");
             }
         }
         while (await reader.NextResultAsync(cancellationToken).ConfigureAwait(false));
 
         return set;
+    }
+
+    /// <summary>
+    /// What to pass when a result set's first row doesn't fit the room left: the largest maxCellLength at which a row
+    /// of this many values does, when that is below the one the call used. A row is "| ", its values (each with its cut
+    /// mark), " | " between them, " |" and a line break. A value that escaping lengthens can still need a little less.
+    /// </summary>
+    internal static string FirstRowAdvice(int room, int columns, int maxCellLength)
+    {
+        int fit = (room - 3 * columns - 2) / columns - 1;
+        return fit >= 1 && fit < maxCellLength
+            ? $"Pass maxCellLength {fit} or less, or select fewer columns."
+            : "Select fewer columns.";
     }
 
     /// <summary>A table from rows already read (catalog queries, describe_object).</summary>

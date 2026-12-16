@@ -17,7 +17,8 @@ docker compose down -v
 ```
 
 In PowerShell, set the two variables with `$env:DBMCP_TEST_POSTGRES = '…'` and `$env:DBMCP_TEST_SQLSERVER = '…'`.
-README.md, under Testing, has the details.
+Without them the database tests skip; `DBMCP_TEST_REQUIRE_DATABASES=true` makes them fail instead, as CI's Linux jobs
+do. README.md, under Testing, has the details.
 
 ## The rules
 

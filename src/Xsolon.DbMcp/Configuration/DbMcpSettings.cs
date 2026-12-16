@@ -65,6 +65,17 @@ internal sealed class LimitSettings
     public int MaxCellLength { get; set; } = 500;
     public int MaxOutputChars { get; set; } = 40000;
 
+    /// <summary>
+    /// The longest value a reply can show: the value of a one-column table, in the room the reply keeps for content.
+    /// A call's maxCellLength goes no higher, nor does MaxCellLength. At the smallest MaxOutputChars it is 500, the
+    /// default MaxCellLength.
+    /// </summary>
+    public int CellLengthCeiling => Math.Max(1, MaxOutputChars - OutputBuilder.NoteReserve - OneCellTable);
+
+    /// <summary>What a one-column table adds to its value: the "Result set 1: 1 row" line, a header whose column
+    /// name is up to about 60 characters, the rule under it, and the row's "| ", cut mark, " |" and line break.</summary>
+    private const int OneCellTable = 100;
+
     /// <summary>MaxOutputChars for a message ("40,000"), the same on every machine.</summary>
     public string MaxOutputCharsText => MaxOutputChars.ToString("N0", System.Globalization.CultureInfo.InvariantCulture);
 
@@ -454,10 +465,10 @@ internal sealed partial class DbMcpSettings
             limits.MaxRowsCeiling = limits.MaxRows;
         }
 
-        if (limits.MaxCellLength > limits.MaxOutputChars)
+        if (limits.MaxCellLength > limits.CellLengthCeiling)
         {
-            warnings.Add("Limits.MaxCellLength is above MaxOutputChars; lowered to it");
-            limits.MaxCellLength = limits.MaxOutputChars;
+            warnings.Add($"Limits.MaxCellLength is above {Number(limits.CellLengthCeiling)}, the longest value a reply of MaxOutputChars can show; lowered to it");
+            limits.MaxCellLength = limits.CellLengthCeiling;
         }
 
         return limits;

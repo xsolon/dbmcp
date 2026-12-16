@@ -80,11 +80,12 @@ internal static class CatalogReader
         output.TryAppendLine("```");
     }
 
-    public static void AppendLineOrNote(OutputBuilder output, string line)
+    /// <summary>The line as content, or as a note of this weight once the content is full.</summary>
+    public static void AppendLineOrNote(OutputBuilder output, string line, NoteWeight weight = NoteWeight.Normal)
     {
         if (!output.TryAppendLine(line))
         {
-            output.AppendNote(line);
+            output.AppendNote(line, weight);
         }
     }
 }

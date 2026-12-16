@@ -251,14 +251,14 @@ every setting.
 | `ConnectTimeoutSeconds` | 15 | 1,024 | Opening a connection. The maximum is Npgsql's. |
 | `MaxRows` | 200 | 1,000,000 | Rows shown per result set. |
 | `MaxRowsCeiling` | 5000 | 1,000,000 | The most a call's `maxRows` may ask for. |
-| `MaxCellLength` | 500 | 10,000,000 | Characters shown per value, then `…`. |
-| `MaxOutputChars` | 40000 | 10,000,000 | The whole reply. At least 1,200, which leaves room for the reply's notes. |
+| `MaxCellLength` | 500 | 10,000,000 | Characters shown per value, then `…`. A call's `maxCellLength` goes up to the longest value a reply can show, `MaxOutputChars` less 700. |
+| `MaxOutputChars` | 40000 | 10,000,000 | The whole reply. At least 1,200. The last 600 characters are kept for the notes that end a reply: where it stopped, what was cut, the rows affected, and the server's messages. When they don't all fit, the server's messages are left out first, the reply says how many notes it left out, and the note that a transaction the batch left open was rolled back is always kept. |
 
 A limit that isn't a whole number above 0, or that `Limits` gives twice, keeps its default, and stderr says so. A
 limit above its maximum is capped, and a `MaxOutputChars` below 1,200 is raised to it, with a warning on stderr.
 Limits that don't fit together are also put right, with a warning: `CommandTimeoutCeilingSeconds` is raised to
 `CommandTimeoutSeconds`, a `ToolCallTimeoutSeconds` that isn't above `CommandTimeoutSeconds` is set to it plus 20,
-`MaxRowsCeiling` is raised to `MaxRows`, and `MaxCellLength` is lowered to `MaxOutputChars`.
+`MaxRowsCeiling` is raised to `MaxRows`, and `MaxCellLength` is lowered to `MaxOutputChars` less 700.
 
 The defaults keep a call inside Claude Code's 120-second foreground window, past which Claude Code moves the call to
 a background task. They also keep a reply under 50,000 characters, past which Claude Code writes the result to a file.
@@ -415,6 +415,9 @@ docker compose down -v
 ```
 
 To use another password, set `DBMCP_TEST_PASSWORD` before `docker compose up` and use it in both strings.
+
+Without a variable, its database's tests skip, and the run can pass without them. Set
+`DBMCP_TEST_REQUIRE_DATABASES=true` to make them fail instead, as CI's Linux jobs do.
 
 - The Postgres tests log in as `dbmcp_test` (CREATEROLE), make a schema and a SELECT-only role of their own per run,
   and drop both at the end. They also open the server's `postgres` database, as a second database on the same login.

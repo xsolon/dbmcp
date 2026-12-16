@@ -325,7 +325,8 @@ public class SettingsTests
         Assert.Equal(200, settings.Limits.CommandTimeoutCeilingSeconds);
         Assert.Equal(220, settings.Limits.ToolCallTimeoutSeconds);
         Assert.Equal(9000, settings.Limits.MaxRowsCeiling);
-        Assert.Equal(40000, settings.Limits.MaxCellLength);
+        Assert.Equal(39300, settings.Limits.MaxCellLength);
+        Assert.Contains("Limits.MaxCellLength is above 39,300, the longest value a reply of MaxOutputChars can show; lowered to it", settings.Warnings);
     }
 
     /// <summary>Issue 30: a limit had no maximum, and a large timeout made every call fail as the cancellation timer
@@ -341,12 +342,12 @@ public class SettingsTests
     [InlineData("MaxOutputChars", 10_000_000, "10,000,000")]
     public void A_limit_above_its_maximum_is_capped_with_a_warning(string name, int maximum, string said)
     {
-        // A MaxCellLength above MaxOutputChars is lowered to it, so that one goes with a MaxOutputChars as large.
+        // A MaxCellLength is also lowered to the longest value a reply can show, so it goes with the largest MaxOutputChars.
         string also = name == "MaxCellLength" ? """, "MaxOutputChars": 10000000""" : "";
         DbMcpSettings settings = Fixtures.Parse($$"""{ "Connections": {}, "Limits": { "{{name}}": 2147483647{{also}} } }""");
 
         int value = (int)typeof(LimitSettings).GetProperty(name)!.GetValue(settings.Limits)!;
-        Assert.Equal(maximum, value);
+        Assert.Equal(name == "MaxCellLength" ? settings.Limits.CellLengthCeiling : maximum, value);
         Assert.Contains($"Limits.{name} is capped at {said}", settings.Warnings);
     }
 

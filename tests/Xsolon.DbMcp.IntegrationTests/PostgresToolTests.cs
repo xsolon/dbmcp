@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Data.Common;
 using System.Diagnostics;
+using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -56,6 +57,37 @@ public sealed class PostgresToolTests
             "the call ran past its 6 s budget and was cancelled; a transaction it held was rolled back. " +
             "Pass timeoutSeconds, up to 600, for a longer statement.",
             ex.Message);
+    }
+
+    /// <summary>
+    /// Issue 31's repro: MaxOutputChars 2,000, a 3,000-character value and a maxCellLength of 40,000. No row showed,
+    /// and the advice was a maxCellLength "up to 2000", which can never fit. maxCellLength now stops where a value
+    /// fits, so that row shows; a row of three such values gets a maxCellLength that fits.
+    /// </summary>
+    [PostgresFact]
+    public async Task A_row_wider_than_the_reply_gets_a_maxCellLength_that_fits()
+    {
+        string main = new NpgsqlConnectionStringBuilder(PostgresFixture.ConnectionString) { ApplicationName = _db.ApplicationName }.ConnectionString;
+        string json = JsonSerializer.Serialize(new Dictionary<string, object>
+        {
+            ["Connections"] = new Dictionary<string, object> { ["pg-small"] = new { Engine = "postgres", ConnectionString = main } },
+            ["Limits"] = new { MaxOutputChars = 2000 },
+        });
+        var runner = new ToolRunner(new ConnectionRegistry(DbMcpSettings.Parse(json, _ => null), [new PostgresEngine()]), new ConnectionGate());
+
+        const string Three = "SELECT repeat('a', 3000) AS a, repeat('b', 3000) AS b, repeat('c', 3000) AS c";
+        string one = await runner.ExecuteQueryAsync("pg-small", "SELECT repeat('y', 3000) AS y", null, null, 40000, null, None);
+        string wide = await runner.ExecuteQueryAsync("pg-small", Three, null, null, 40000, null, None);
+        string advice = wide.Split('\n').Single(l => l.StartsWith("Output stopped", StringComparison.Ordinal));
+        int fit = int.Parse(advice.Split("Pass maxCellLength ")[1].Split(' ')[0], System.Globalization.CultureInfo.InvariantCulture);
+        string fits = await runner.ExecuteQueryAsync("pg-small", Three, null, null, fit, null, None);
+
+        Assert.DoesNotContain("up to 2000", one + wide);
+        Assert.Contains("| " + new string('y', 1300) + "… |", one);
+        Assert.Contains("the longest a value can be in a reply of 2,000 characters", one);
+        Assert.Contains("its first row is wider than the room left in the reply", advice);
+        Assert.Contains($"| {new string('a', fit)}… | {new string('b', fit)}… | {new string('c', fit)}… |", fits);
+        Assert.True(one.Length <= 2000 && wide.Length <= 2000 && fits.Length <= 2000);
     }
 
     [PostgresFact]

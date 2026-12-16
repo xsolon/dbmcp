@@ -247,6 +247,11 @@ public sealed class StdioSmokeTests : IDisposable
         Assert.Equal(exitCode, process.ExitCode);
         Assert.Equal("", stdout);
         Assert.NotEqual("", stderr.Trim());
+        if (exitCode == 64)
+        {
+            // Issue 31: the usage line named the assembly, Xsolon.DbMcp, not the command a user runs.
+            Assert.Equal("usage: dbmcp serve --settings <file>", stderr.Trim());
+        }
     }
 
     private static string Text(CallToolResult result) => string.Join("\n", result.Content.OfType<TextContentBlock>().Select(c => c.Text));

@@ -22,7 +22,7 @@ docker compose down -v
 ```
 
 The Postgres tests skip themselves without `DBMCP_TEST_POSTGRES`, and the SQL Server tests without
-`DBMCP_TEST_SQLSERVER`. README.md, under Testing, has both values for the compose databases. The smoke tests start the
+`DBMCP_TEST_SQLSERVER`, unless `DBMCP_TEST_REQUIRE_DATABASES=true` (CI's Linux jobs), which makes them fail instead. README.md, under Testing, has both values for the compose databases. The smoke tests start the
 built server and need no database. The SQL Server tests work in databases of their own, `dbmcp_it_<run>` and
 `dbmcp_it_<run>_other`, and drop them at the end.
 

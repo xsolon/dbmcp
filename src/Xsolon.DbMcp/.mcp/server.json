@@ -3,7 +3,7 @@
   "name": "io.github.xsolon/dbmcp",
   "title": "dbmcp",
   "description": "Query and inspect Postgres and SQL Server databases through connections named in a settings file.",
-  "version": "1.4.6",
+  "version": "1.4.7",
   "repository": {
     "url": "https://github.com/xsolon/dbmcp",
     "source": "github"
@@ -13,7 +13,7 @@
       "registryType": "nuget",
       "registryBaseUrl": "https://api.nuget.org/v3/index.json",
       "identifier": "Xsolon.DbMcp",
-      "version": "1.4.6",
+      "version": "1.4.7",
       "runtimeHint": "dnx",
       "transport": {
         "type": "stdio"

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Data.Common;
 using System.Diagnostics;
+using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -60,6 +61,32 @@ public sealed class SqlServerToolTests
             "the call ran past its 6 s budget and was cancelled; a transaction it held was rolled back. " +
             "Pass timeoutSeconds, up to 600, for a longer statement.",
             ex.Message);
+    }
+
+    /// <summary>
+    /// Issue 31: notes share a reserve, and twenty PRINT messages in a reply already full could push out the note that
+    /// the batch left a transaction open. That note always stays, and the messages that don't fit are counted.
+    /// </summary>
+    [SqlServerFact]
+    public async Task A_full_reply_of_messages_still_says_the_open_transaction_was_rolled_back()
+    {
+        string main = new SqlConnectionStringBuilder(SqlServerFixture.ConnectionString) { InitialCatalog = _db.Database, ApplicationName = _db.ApplicationName }.ConnectionString;
+        string json = JsonSerializer.Serialize(new Dictionary<string, object>
+        {
+            ["Connections"] = new Dictionary<string, object> { ["ss-small"] = new { Engine = "sqlserver", ConnectionString = main } },
+            ["Limits"] = new { MaxOutputChars = 1200 },
+        });
+        var runner = new ToolRunner(new ConnectionRegistry(DbMcpSettings.Parse(json, _ => null), [new SqlServerEngine()]), new ConnectionGate());
+        string prints = string.Concat(Enumerable.Range(1, 20).Select(i => $"PRINT 'message {i:00} {new string('m', 80)}'; "));
+
+        string text = await runner.ExecuteQueryAsync(
+            "ss-small", "BEGIN TRAN; " + prints + "SELECT TOP (40) REPLICATE('y', 60) AS y FROM sys.all_objects;", null, null, null, null, None);
+
+        Assert.True(text.Length <= 1200, $"{text.Length} characters");
+        Assert.Contains("Output stopped at 1,200 characters", text);
+        Assert.Contains("- message 01 ", text);
+        Assert.Contains("\nThis batch left a transaction open; it was rolled back.\n", text);
+        Assert.EndsWith(" more notes didn't fit.)", text);
     }
 
     [SqlServerFact]

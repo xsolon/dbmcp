@@ -274,7 +274,8 @@ internal sealed class SqlServerEngine : IDbEngine
             WriteMessages(output, messages);
             if (ending is not null)
             {
-                CatalogReader.AppendLineOrNote(output, ending);
+                // Said whatever else is left out: closing the connection rolled back what the batch left open.
+                CatalogReader.AppendLineOrNote(output, ending, NoteWeight.Essential);
             }
 
             return output.ToString();
@@ -795,10 +796,10 @@ internal sealed class SqlServerEngine : IDbEngine
             return;
         }
 
-        CatalogReader.AppendLineOrNote(output, "Messages:");
+        CatalogReader.AppendLineOrNote(output, "Messages:", NoteWeight.Detail);
         foreach (string message in heard)
         {
-            CatalogReader.AppendLineOrNote(output, "- " + message);
+            CatalogReader.AppendLineOrNote(output, "- " + message, NoteWeight.Detail);
         }
     }
 }
