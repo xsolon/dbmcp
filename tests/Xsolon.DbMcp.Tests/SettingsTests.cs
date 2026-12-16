@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using Xsolon.DbMcp.Configuration;
+using Xsolon.DbMcp.Connections;
 using Xunit;
 
 namespace Xsolon.DbMcp.Tests;
@@ -102,7 +103,7 @@ public class SettingsTests
 
     [Theory]
     [InlineData("""{ "Engine": "postgres" }""", "no connection string: the settings file gives none and DBMCP_Connections__c__ConnectionString isn't set")]
-    [InlineData("""{ "Engine": "mysql", "ConnectionString": "x" }""", "unknown engine 'mysql' (postgres or sqlserver)")]
+    [InlineData("""{ "Engine": "mysql", "ConnectionString": "x" }""", "its Engine is neither postgres nor sqlserver")]
     [InlineData("""{ "ConnectionString": "x" }""", "it names no Engine")]
     [InlineData("""{ "Engine": "postgres", "ConnectionString": "x", "ReadOnly": "true" }""", "ReadOnly must be true or false")]
     [InlineData("""{ "Engine": "postgres", "ConnectionString": "x", "ReadOnlyy": true }""", "unknown setting 'ReadOnlyy'")]
@@ -146,17 +147,120 @@ public class SettingsTests
         Assert.True(settings.Connections.Single().IsAvailable);
     }
 
+    /// <summary>Issue 27: the first entry, writable, was served and the second, read-only, was unavailable. Either may be
+    /// the one meant, so neither is served, and the other connections still are.</summary>
     [Fact]
-    public void A_name_given_twice_makes_the_second_unavailable()
+    public void A_name_given_twice_makes_every_entry_of_it_unavailable()
     {
         DbMcpSettings settings = Fixtures.Parse("""
             { "Connections": {
-                "c": { "Engine": "postgres", "ConnectionString": "one" },
-                "c": { "Engine": "postgres", "ConnectionString": "two" } } }
+                "dup": { "Engine": "postgres", "ConnectionString": "Host=dev" },
+                "ok": { "Engine": "postgres", "ConnectionString": "Host=ok" },
+                "dup": { "Engine": "postgres", "ConnectionString": "Host=prod", "ReadOnly": true },
+                "tri": { "Engine": "postgres", "ConnectionString": "x" },
+                "tri": { "Engine": "postgres", "ConnectionString": "x" },
+                "tri": { "Engine": "postgres", "ConnectionString": "x" } } }
             """);
 
-        Assert.True(settings.Connections[0].IsAvailable);
-        Assert.Contains("more than once", settings.Connections[1].Problem);
+        Assert.All(settings.Connections.Where(c => c.Name == "dup"), c =>
+        {
+            Assert.False(c.IsAvailable);
+            Assert.Equal("the settings file gives its name twice, so no connection of that name is served", c.Problem);
+        });
+        Assert.All(settings.Connections.Where(c => c.Name == "tri"), c =>
+            Assert.Equal("the settings file gives its name 3 times, so no connection of that name is served", c.Problem));
+        Assert.True(settings.Connections.Single(c => c.Name == "ok").IsAvailable);
+    }
+
+    [Fact]
+    public void A_name_given_twice_is_served_by_neither_entry()
+    {
+        var registry = new ConnectionRegistry(Fixtures.Parse("""
+            { "Connections": {
+                "dup": { "Engine": "postgres", "ConnectionString": "Host=dev" },
+                "dup": { "Engine": "postgres", "ConnectionString": "Host=prod", "ReadOnly": true } } }
+            """), [new PostgresEngine()]);
+
+        ModelContextProtocol.McpException ex = Assert.Throws<ModelContextProtocol.McpException>(() => registry.Get("dup"));
+
+        Assert.StartsWith("connection 'dup' is unavailable: the settings file gives its name twice", ex.Message);
+    }
+
+    /// <summary>Issue 27: setting names ignore case, and the later one won, so "ReadOnly": true, "readonly": false
+    /// served a writable connection without a word.</summary>
+    [Theory]
+    [InlineData("""{ "Engine": "postgres", "ConnectionString": "x", "ReadOnly": true, "readonly": false }""", "it sets ReadOnly twice, as ReadOnly and readonly, and dbmcp can't tell which value is meant")]
+    [InlineData("""{ "Engine": "postgres", "ConnectionString": "x", "ReadOnly": true, "ReadOnly": true }""", "it sets ReadOnly twice, and dbmcp can't tell which value is meant")]
+    [InlineData("""{ "Engine": "postgres", "ConnectionString": "x", "Databases": ["a"], "DATABASES": ["b"], "databases": ["a"] }""", "it sets Databases 3 times, as Databases, DATABASES and databases,")]
+    [InlineData("""{ "Engine": "postgres", "ConnectionString": "Host=a", "connectionString": "Host=b" }""", "it sets ConnectionString twice, as ConnectionString and connectionString,")]
+    [InlineData("""{ "Engine": "postgres", "engine": "sqlserver", "ConnectionString": "x" }""", "it sets Engine twice, as Engine and engine,")]
+    [InlineData("""{ "Engine": "postgres", "ConnectionString": "x", "Description": "a", "Description": "b" }""", "it sets Description twice,")]
+    public void A_setting_given_twice_makes_its_connection_unavailable(string connection, string reason)
+    {
+        DbMcpSettings settings = Fixtures.Parse($$"""{ "Connections": { "c": {{connection}}, "ok": { "Engine": "postgres", "ConnectionString": "x" } } }""");
+
+        ConnectionSettings bad = settings.Connections.Single(c => c.Name == "c");
+        Assert.False(bad.IsAvailable);
+        Assert.Contains(reason, bad.Problem);
+        Assert.True(settings.Connections.Single(c => c.Name == "ok").IsAvailable);
+    }
+
+    [Fact]
+    public void A_setting_given_twice_is_said_once_and_says_nothing_untrue()
+    {
+        DbMcpSettings settings = Fixtures.Parse("""
+            { "Connections": { "c": { "Engine": "postgres", "ConnectionString": "x", "Foo": 1, "foo": 2, "ReadOnly": true, "readOnly": true } } }
+            """);
+
+        Assert.Equal(
+            "it sets Foo twice, as Foo and foo, and dbmcp can't tell which value is meant; unknown setting 'Foo'; unknown setting 'foo'; " +
+            "it sets ReadOnly twice, as ReadOnly and readOnly, and dbmcp can't tell which value is meant",
+            settings.Connections.Single().Problem);
+    }
+
+    /// <summary>#31: the value of an unknown Engine was quoted on stderr, in list_connections and in the instructions.
+    /// A connection string pasted into that field would have shown there.</summary>
+    [Fact]
+    public void An_unknown_engine_is_named_and_never_quoted()
+    {
+        DbMcpSettings settings = Fixtures.Parse("""
+            { "Connections": { "c": { "Engine": "Host=h;Password=Zq7Kx9Wv", "ConnectionString": "x" } } }
+            """);
+        var registry = new ConnectionRegistry(settings, [new PostgresEngine()]);
+        var runner = new Tools.ToolRunner(registry, new ConnectionGate());
+
+        Assert.Equal("its Engine is neither postgres nor sqlserver", settings.Connections.Single().Problem);
+        Assert.Equal("", settings.Connections.Single().Engine);
+        Assert.DoesNotContain("Zq7", runner.ListConnections());
+        Assert.DoesNotContain("Zq7", registry.StartupSummary("1.0.0"));
+        Assert.DoesNotContain("Zq7", Tools.ServerInstructions.Build(registry.Connections));
+        Assert.Contains("- c (unavailable)", Tools.ServerInstructions.Build(registry.Connections));
+    }
+
+    [Theory]
+    [InlineData("""{ "Connections": { "a": { "Engine": "postgres", "ConnectionString": "x" } }, "Connections": { "a": { "Engine": "postgres", "ConnectionString": "x", "ReadOnly": true } } }""", "the settings file gives Connections twice, and dbmcp can't tell which one is meant. Give it once")]
+    [InlineData("""{ "connections": {}, "Connections": {} }""", "the settings file gives connections twice, as connections and Connections,")]
+    [InlineData("""{ "Connections": {}, "Limits": { "MaxRows": 10 }, "limits": { "MaxRows": 5000 } }""", "the settings file gives Limits twice, as Limits and limits,")]
+    public void A_section_given_twice_is_fatal(string json, string message)
+    {
+        SettingsException ex = Assert.Throws<SettingsException>(() => Fixtures.Parse(json));
+
+        Assert.StartsWith(message, ex.Message);
+    }
+
+    [Fact]
+    public void A_limit_given_twice_warns_and_keeps_its_default()
+    {
+        DbMcpSettings settings = Fixtures.Parse("""
+            { "Connections": {}, "Extra": 1, "extra": 2,
+              "Limits": { "MaxRows": 10, "maxrows": 5000, "MaxCellLength": 100 } }
+            """);
+
+        Assert.Equal(200, settings.Limits.MaxRows);
+        Assert.Equal(100, settings.Limits.MaxCellLength);
+        Assert.Contains("the settings file gives Limits.MaxRows twice, as MaxRows and maxrows; its default applies", settings.Warnings);
+        Assert.Single(settings.Warnings, w => w.Contains("MaxRows"));
+        Assert.Single(settings.Warnings, w => w.Contains("unknown setting", StringComparison.Ordinal));
     }
 
     [Theory]

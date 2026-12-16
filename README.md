@@ -170,6 +170,7 @@ is unavailable. In Claude Code, `/mcp` shows the server's status. Claude Desktop
 | `export: … not a valid identifier` | The shell refuses a variable name with a hyphen in it. | Set the variable with `env "DBMCP_Connections__app-dev__ConnectionString=…" dbmcp serve …`, in the client's `env` block, or with a launcher. |
 | `Unexpected token '-dev'` in PowerShell | `$env:` ends the variable's name at the hyphen. | Put the name in braces, as in `${env:DBMCP_Connections__app-dev__ConnectionString} = '…'`. |
 | A connection is `unavailable: unknown setting '…'` | You misspelled a setting's name. | A connection takes `Engine`, `ConnectionString`, `ReadOnly`, `Databases` and `Description`. |
+| A connection is `unavailable: the settings file gives its name twice …`, or `… it sets ReadOnly twice …` | The file gives a connection's name, or one of its settings, more than once. Setting names ignore case, so `ReadOnly` and `readonly` are one setting. | Keep one of them. Until then no connection of that name is served. |
 | A connection is `unavailable: the database its connection string names isn't in Databases …` | The connection's `Databases` leaves out its own database, which a call uses when it passes no `database`. | Add that database to `Databases`, or name a listed one in the string. The reason doesn't name the string's database, because after an unquoted password it can be the rest of the password. |
 | A connection is `unavailable: its connection string doesn't parse …` | The string isn't `Key=value` pairs separated by `;`. A pasted URI, such as `postgresql://user:password@host/db`, is the usual cause, and so is a value that holds an unquoted `;`. | Write the string as `Key=value` pairs, such as `Host=…;Username=…;Password=…` for Postgres or `Server=…;User ID=…;Password=…` for SQL Server. Quote a value that holds `;`, as in `Password='a;b'`. The reason names the part by its number and never quotes the string. |
 | A connection is `unavailable: part … of its connection string sets …, which part … already set` | The string sets a keyword twice, and the provider would keep the later value. A password with an unquoted `;` does this when the rest of it reads as a pair, as `Password=ab;Database=cd` does after an earlier `Database`. | Quote a password that holds `;`, as in `Password='a;b'`, or take out the extra part. Until then the connection shows no server, login or database. |
@@ -187,9 +188,9 @@ dbmcp serve --settings <file>
 - The server writes MCP JSON-RPC to stdout and nothing else. On stderr it writes one line at startup, with the
   version, the connections it serves and each unavailable connection with the reason. Settings warnings and real
   failures also go to stderr.
-- It exits with 64 for a wrong command line, and with 1 for a settings file it can't read or parse. A smaller problem,
-  such as a bad connection or a bad limit, leaves the server running, and the problem shows on that connection or as
-  a warning.
+- It exits with 64 for a wrong command line, and with 1 for a settings file it can't read or parse, or that gives
+  `Connections` or `Limits` twice. A smaller problem, such as a bad connection or a bad limit, leaves the server
+  running, and the problem shows on that connection or as a warning.
 - It never connects at startup.
 
 ## The settings file
@@ -216,12 +217,14 @@ every setting.
   so reading files from it would let that repo change the policy.
 - **Unavailable connections.** A connection is unavailable when it has a bad name, an unknown engine, an unknown
   setting, a `ReadOnly` that isn't `true` or `false`, or a connection string that is missing, that the provider
-  can't parse, or that sets a keyword twice. So is a connection whose `Databases` isn't a JSON array, is empty, holds
-  an entry that isn't a non-empty string, names one database twice, or leaves out the database the connection string
-  names. `list_connections` shows it with the reason, and calls to it fail with the reason. The other connections
-  still work. A reason never quotes the connection string. For a string that doesn't parse, it says which part, by
-  its number, the provider stopped at and why, or that the string looks like a URI. For a keyword set twice, it names
-  both parts and the keyword.
+  can't parse, or that sets a keyword twice. So is every connection whose name the file gives more than once, and a
+  connection that gives one setting twice, in any case, such as `ReadOnly` and `readonly`, because either may be the
+  one meant. So is a connection whose `Databases` isn't a JSON array, is empty, holds an entry that isn't a non-empty
+  string, names one database twice, or leaves out the database the connection string names. `list_connections` shows
+  it with the reason, and calls to it fail with the reason. The other connections still work. A reason never quotes
+  the connection string, nor an unknown `Engine`. For a string that doesn't parse, it says which part, by its number,
+  the provider stopped at and why, or that the string looks like a URI. For a keyword set twice, it names both parts
+  and the keyword.
 - **What the server forces.** Whatever a connection string says, the server turns off pooling, sets its own connect
   and command timeouts, and sets `Application Name=dbmcp` when the string sets none. On Postgres it also sets
   `Include Error Detail`, and a read-only connection starts its sessions with `default_transaction_read_only=on`. On
@@ -247,6 +250,8 @@ every setting.
 | `MaxRowsCeiling` | 5000 | The most a call's `maxRows` may ask for. |
 | `MaxCellLength` | 500 | Characters shown per value, then `…`. |
 | `MaxOutputChars` | 40000 | The whole reply. |
+
+A limit that isn't a whole number above 0, or that `Limits` gives twice, keeps its default, and stderr says so.
 
 The defaults keep a call inside Claude Code's 120-second foreground window, past which Claude Code moves the call to
 a background task. They also keep a reply under 50,000 characters, past which Claude Code writes the result to a file.

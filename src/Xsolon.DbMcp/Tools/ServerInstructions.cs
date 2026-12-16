@@ -52,18 +52,24 @@ internal static class ServerInstructions
         text.Append(Opening).Append("\n\nConnections:\n");
         foreach (RegisteredConnection connection in connections.Take(take))
         {
-            text.Append("- ").Append(connection.Name).Append(" (").Append(connection.EngineName);
+            // An unavailable connection may name no engine dbmcp knows, and then shows none.
+            var traits = new List<string>(3);
+            if (connection.EngineName.Length > 0)
+            {
+                traits.Add(connection.EngineName);
+            }
+
             if (connection.ReadOnly)
             {
-                text.Append(", read-only");
+                traits.Add("read-only");
             }
 
             if (!connection.IsAvailable)
             {
-                text.Append(", unavailable");
+                traits.Add("unavailable");
             }
 
-            text.Append(')');
+            text.Append("- ").Append(connection.Name).Append(" (").AppendJoin(", ", traits).Append(')');
             if (withDescriptions && !string.IsNullOrWhiteSpace(connection.Description))
             {
                 text.Append(": ").Append(connection.Description.Trim());

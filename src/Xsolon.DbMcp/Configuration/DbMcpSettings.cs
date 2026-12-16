@@ -149,9 +149,20 @@ internal sealed partial class DbMcpSettings
             JsonElement? connections = null;
             var limits = new LimitSettings();
 
+            // The parser keeps every copy of a name given twice, and the later one used to win. Connections and Limits
+            // are policy and either copy may be the one meant, so the file is refused.
+            var repeats = new Repeats(root, ignoreCase: true);
             foreach (JsonProperty property in root.EnumerateObject())
             {
-                switch (property.Name.ToLowerInvariant())
+                string key = property.Name.ToLowerInvariant();
+                if (key is "connections" or "limits" && repeats.IsRepeated(property.Name))
+                {
+                    throw new SettingsException(
+                        $"the settings file gives {repeats.Describe(property.Name)}, and dbmcp can't tell which one is meant. " +
+                        "Give it once");
+                }
+
+                switch (key)
                 {
                     case "connections":
                         connections = property.Value;
@@ -160,7 +171,11 @@ internal sealed partial class DbMcpSettings
                         limits = ParseLimits(property.Value, warnings);
                         break;
                     default:
-                        warnings.Add($"unknown setting '{property.Name}' ignored");
+                        if (repeats.IsFirst(property.Name))
+                        {
+                            warnings.Add($"unknown setting '{property.Name}' ignored");
+                        }
+
                         break;
                 }
             }
@@ -177,7 +192,10 @@ internal sealed partial class DbMcpSettings
     private static List<ConnectionSettings> ParseConnections(JsonElement connections, Func<string, string?> environment)
     {
         var result = new List<ConnectionSettings>();
-        var seen = new HashSet<string>(StringComparer.Ordinal);
+
+        // A name given twice makes every entry with it unavailable: the first may be the writable one, the second the
+        // read-only one, and nothing says which is meant.
+        var names = new Repeats(connections, ignoreCase: false);
 
         foreach (JsonProperty entry in connections.EnumerateObject())
         {
@@ -189,9 +207,9 @@ internal sealed partial class DbMcpSettings
                 problems.Add("its name breaks the rule (a lowercase letter, then up to 39 lowercase letters, digits or hyphens)");
             }
 
-            if (!seen.Add(name))
+            if (names.IsRepeated(name))
             {
-                problems.Add("its name appears more than once in the settings file");
+                problems.Add($"the settings file gives its name {names.Times(name)}, so no connection of that name is served");
             }
 
             string? engine = null;
@@ -206,8 +224,17 @@ internal sealed partial class DbMcpSettings
             }
             else
             {
+                // Setting names ignore case, so ReadOnly and readonly are one setting given twice. Either value may be
+                // the one meant, so the connection is unavailable. The values are still read, so the other reasons stay
+                // true.
+                var settings = new Repeats(entry.Value, ignoreCase: true);
                 foreach (JsonProperty setting in entry.Value.EnumerateObject())
                 {
+                    if (settings.IsRepeated(setting.Name) && settings.IsFirst(setting.Name))
+                    {
+                        problems.Add($"it sets {settings.Describe(setting.Name)}, and dbmcp can't tell which value is meant");
+                    }
+
                     switch (setting.Name.ToLowerInvariant())
                     {
                         case "engine":
@@ -247,7 +274,10 @@ internal sealed partial class DbMcpSettings
             }
             else if (!KnownEngines.Contains(engine, StringComparer.Ordinal))
             {
-                problems.Add($"unknown engine '{engine}' (postgres or sqlserver)");
+                // Named, not quoted, and not kept: a connection string pasted into the wrong field would otherwise show
+                // on stderr, in list_connections and in the server's instructions.
+                problems.Add("its Engine is neither postgres nor sqlserver");
+                engine = null;
             }
 
             // The environment only fills a string the file leaves out. It can't add a connection (only names from the
@@ -277,7 +307,7 @@ internal sealed partial class DbMcpSettings
                 readOnly,
                 description,
                 databases,
-                problems.Count == 0 ? null : string.Join("; ", problems)));
+                problems.Count == 0 ? null : string.Join("; ", problems.Distinct(StringComparer.Ordinal))));
         }
 
         return result;
@@ -342,8 +372,19 @@ internal sealed partial class DbMcpSettings
             return limits;
         }
 
+        var repeats = new Repeats(element, ignoreCase: true);
         foreach (JsonProperty property in element.EnumerateObject())
         {
+            if (repeats.IsRepeated(property.Name))
+            {
+                if (repeats.IsFirst(property.Name))
+                {
+                    warnings.Add($"the settings file gives Limits.{repeats.Describe(property.Name)}; its default applies");
+                }
+
+                continue;
+            }
+
             if (property.Value.ValueKind != JsonValueKind.Number || !property.Value.TryGetInt32(out int value) || value <= 0)
             {
                 warnings.Add($"Limits.{property.Name} must be a whole number above 0; its default applies");
@@ -395,5 +436,57 @@ internal sealed partial class DbMcpSettings
         }
 
         return limits;
+    }
+
+    /// <summary>
+    /// The names one JSON object gives, and how often. The parser keeps every copy of a name given twice, and the
+    /// settings used to take the last. Setting names compare as the settings' own switches compare them, lowercased;
+    /// connection names compare exactly.
+    /// </summary>
+    private sealed class Repeats
+    {
+        private readonly Dictionary<string, List<string>> _spellings = new(StringComparer.Ordinal);
+        private readonly HashSet<string> _met = new(StringComparer.Ordinal);
+        private readonly bool _ignoreCase;
+
+        public Repeats(JsonElement obj, bool ignoreCase)
+        {
+            _ignoreCase = ignoreCase;
+            foreach (JsonProperty property in obj.EnumerateObject())
+            {
+                string key = Key(property.Name);
+                if (!_spellings.TryGetValue(key, out List<string>? spellings))
+                {
+                    _spellings[key] = spellings = [];
+                }
+
+                spellings.Add(property.Name);
+            }
+        }
+
+        public bool IsRepeated(string name) => _spellings[Key(name)].Count > 1;
+
+        /// <summary>True the first time a name is met, so its reason is given once.</summary>
+        public bool IsFirst(string name) => _met.Add(Key(name));
+
+        /// <summary>"twice" or "3 times".</summary>
+        public string Times(string name) => _spellings[Key(name)].Count switch
+        {
+            2 => "twice",
+            int count => string.Create(CultureInfo.InvariantCulture, $"{count} times"),
+        };
+
+        /// <summary>"ReadOnly twice", or "ReadOnly twice, as ReadOnly and readonly".</summary>
+        public string Describe(string name)
+        {
+            List<string> spellings = _spellings[Key(name)];
+            List<string> distinct = spellings.Distinct(StringComparer.Ordinal).ToList();
+            string given = $"{spellings[0]} {Times(name)}";
+            return distinct.Count == 1
+                ? given
+                : $"{given}, as {string.Join(", ", distinct.Take(distinct.Count - 1))} and {distinct[^1]}";
+        }
+
+        private string Key(string name) => _ignoreCase ? name.ToLowerInvariant() : name;
     }
 }

@@ -3,6 +3,26 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.2] - 2026-12-15
+
+### Fixed
+
+- A name or setting given twice in the settings file failed open. Of two connections with one name, the first was
+  served and the second was unavailable, and inside a connection the later of `"ReadOnly": true, "readonly": false`
+  won without a word, so a connection meant to be read-only could be served writable. Now every connection whose
+  name the file gives more than once is unavailable, and so is a connection that gives one setting twice, in any
+  case. The reason names the setting and how it was spelled.
+- A limit that `Limits` gives twice keeps its default, with a warning. A file that gives `Connections` or `Limits`
+  twice is refused at startup, with exit code 1.
+- An unknown `Engine` is no longer quoted in the reason, on stderr, in `list_connections` or in the server's
+  instructions, in case a connection string was pasted into that field. The reason says it is neither `postgres` nor
+  `sqlserver`. (#31)
+
+### Tests
+
+- Unit tests pin a name given twice and three times, each setting given twice in another case, a repeated limit, a
+  repeated section, and an unknown engine that never shows.
+
 ## [1.4.1] - 2026-12-15
 
 ### Security
