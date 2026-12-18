@@ -22,7 +22,8 @@ do. README.md, under Testing, has the details.
 
 ## The rules
 
-- **stdout is the protocol.** Every log line goes to stderr. Never write to `Console.Out`.
+- **stdout is the protocol** under `serve`. Every log line goes to stderr. Never write to `Console.Out`, except
+  for `dbmcp check`'s report, a command for a terminal that serves no protocol.
 - **Register tools per class**, with `WithTools((IEnumerable<Type>)…)`, never by assembly scan.
   `ToolRegistrationTests` pins the 7 tools, their names and their annotations, so a new or renamed tool changes that
   test and the README.

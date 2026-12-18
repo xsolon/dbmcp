@@ -230,6 +230,8 @@ public sealed class StdioSmokeTests : IDisposable
     [InlineData(new[] { "serve" }, 64)]
     [InlineData(new[] { "run", "--settings", "x.json" }, 64)]
     [InlineData(new[] { "serve", "--settings", "no-such-file.json" }, 1)]
+    [InlineData(new[] { "check" }, 64)]
+    [InlineData(new[] { "check", "--settings", "no-such-file.json" }, 1)]
     public async Task Bad_arguments_and_a_missing_file_exit_without_serving(string[] args, int exitCode)
     {
         var start = new ProcessStartInfo("dotnet") { RedirectStandardError = true, RedirectStandardOutput = true, WorkingDirectory = _folder };
@@ -250,8 +252,37 @@ public sealed class StdioSmokeTests : IDisposable
         if (exitCode == 64)
         {
             // Issue 31: the usage line named the assembly, Xsolon.DbMcp, not the command a user runs.
-            Assert.Equal("usage: dbmcp serve --settings <file>", stderr.Trim());
+            Assert.Equal("usage: dbmcp serve --settings <file>\n       dbmcp check --settings <file>", stderr.Trim().ReplaceLineEndings("\n"));
         }
+    }
+
+    /// <summary>Issue 24: dbmcp check prints its report on stdout, logs nothing else, and its exit code says that a
+    /// connection wasn't checked. It needs no database: the connection has no string.</summary>
+    [Fact]
+    public async Task Check_reports_on_stdout_and_exits_with_what_it_found()
+    {
+        string settings = Path.Combine(_folder, "check.json");
+        File.WriteAllText(settings, """{ "Connections": { "missing": { "Engine": "postgres", "ReadOnly": true } } }""");
+        var start = new ProcessStartInfo("dotnet") { RedirectStandardError = true, RedirectStandardOutput = true, WorkingDirectory = _folder };
+        foreach (string arg in new[] { ServerDll, "check", "--settings", settings })
+        {
+            start.ArgumentList.Add(arg);
+        }
+
+        using Process process = Process.Start(start)!;
+        string stdout = await process.StandardOutput.ReadToEndAsync();
+        string stderr = await process.StandardError.ReadToEndAsync();
+        await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.Equal(3, process.ExitCode);
+        Assert.Equal("", stderr);
+        Assert.Equal(
+            "missing (postgres, read-only): unavailable: no connection string: the settings file gives none and " +
+            "DBMCP_Connections__missing__ConnectionString isn't set\n" +
+            "\n" +
+            "No read-only connection checked has a login that can write, as far as its roles and grants show.\n" +
+            "Not checked, in whole or in part: missing.\n",
+            stdout.ReplaceLineEndings("\n"));
     }
 
     private static string Text(CallToolResult result) => string.Join("\n", result.Content.OfType<TextContentBlock>().Select(c => c.Text));

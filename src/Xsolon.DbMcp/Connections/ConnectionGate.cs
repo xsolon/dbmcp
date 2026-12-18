@@ -170,6 +170,28 @@ internal sealed class ConnectionGate
     }
 
     /// <summary>
+    /// For a login refused for its password: what the configured string's password may have lost to an unquoted ';'.
+    /// The string the call opened with was rebuilt by the provider, so only the configured one shows whether the
+    /// password was quoted. Null when there is nothing to add, or should explaining fail.
+    /// </summary>
+    internal static string? LoginHint(IDbEngine engine, Exception? failure, string configured)
+    {
+        if (failure is null)
+        {
+            return null;
+        }
+
+        try
+        {
+            return engine.ExplainLoginFailure(failure, configured);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
     /// The provider refused the string as it built or created a connection, before anything was sent: settings that
     /// don't go together. The registry makes such a connection unavailable at startup, so this is the guard behind it.
     /// The provider's message isn't shown, because it may quote the string.

@@ -306,6 +306,141 @@ internal sealed class SqlServerEngine : IDbEngine
         }
     }
 
+    /// <summary>
+    /// What the login can do, for dbmcp check: one row of fixed catalog reads, in the session's database. The schemas
+    /// left out are the
+    /// fixed ones (guest, INFORMATION_SCHEMA, sys, and those named after the fixed roles, which those roles own). The
+    /// schema and object scans stop at the first the login can write.
+    /// </summary>
+    internal static readonly SqlQuery CheckLoginQuery = new("""
+        SELECT CAST(SERVERPROPERTY('ProductVersion') AS nvarchar(128)) AS version,
+               SUSER_SNAME() AS login,
+               DB_NAME() AS [database],
+               IS_SRVROLEMEMBER('sysadmin') AS sysadmin,
+               HAS_PERMS_BY_NAME(NULL, NULL, 'CONTROL SERVER') AS control_server,
+               IS_ROLEMEMBER('db_owner') AS db_owner,
+               IS_ROLEMEMBER('db_datawriter') AS db_datawriter,
+               IS_ROLEMEMBER('db_ddladmin') AS db_ddladmin,
+               IS_ROLEMEMBER('db_securityadmin') AS db_securityadmin,
+               HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'CONTROL') AS db_control,
+               HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'ALTER') AS db_alter,
+               HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'INSERT') AS db_insert,
+               HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'UPDATE') AS db_update,
+               HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'DELETE') AS db_delete,
+               (SELECT TOP (1) s.name FROM sys.schemas s
+                 WHERE s.schema_id NOT IN (2, 3, 4) AND s.schema_id < 16384
+                   AND (HAS_PERMS_BY_NAME(QUOTENAME(s.name), 'SCHEMA', 'CONTROL') = 1
+                     OR HAS_PERMS_BY_NAME(QUOTENAME(s.name), 'SCHEMA', 'ALTER') = 1
+                     OR HAS_PERMS_BY_NAME(QUOTENAME(s.name), 'SCHEMA', 'INSERT') = 1
+                     OR HAS_PERMS_BY_NAME(QUOTENAME(s.name), 'SCHEMA', 'UPDATE') = 1
+                     OR HAS_PERMS_BY_NAME(QUOTENAME(s.name), 'SCHEMA', 'DELETE') = 1)
+                 ORDER BY s.name) AS writes_schema,
+               (SELECT TOP (1) s.name + N'.' + o.name FROM sys.objects o JOIN sys.schemas s ON s.schema_id = o.schema_id
+                 WHERE o.type IN ('U', 'V') AND o.is_ms_shipped = 0
+                   AND (HAS_PERMS_BY_NAME(QUOTENAME(s.name) + N'.' + QUOTENAME(o.name), 'OBJECT', 'CONTROL') = 1
+                     OR HAS_PERMS_BY_NAME(QUOTENAME(s.name) + N'.' + QUOTENAME(o.name), 'OBJECT', 'ALTER') = 1
+                     OR HAS_PERMS_BY_NAME(QUOTENAME(s.name) + N'.' + QUOTENAME(o.name), 'OBJECT', 'INSERT') = 1
+                     OR HAS_PERMS_BY_NAME(QUOTENAME(s.name) + N'.' + QUOTENAME(o.name), 'OBJECT', 'UPDATE') = 1
+                     OR HAS_PERMS_BY_NAME(QUOTENAME(s.name) + N'.' + QUOTENAME(o.name), 'OBJECT', 'DELETE') = 1)) AS writes_object
+        """,
+        []);
+
+    /// <summary>Whether the session is encrypted. CONNECTIONPROPERTY doesn't say; sys.dm_exec_connections does, and
+    /// needs VIEW SERVER STATE (VIEW SERVER PERFORMANCE STATE from SQL Server 2022), so a login without it can't
+    /// tell.</summary>
+    internal static readonly SqlQuery SessionEncryptedQuery = new(
+        "SELECT encrypt_option FROM sys.dm_exec_connections WHERE session_id = @@SPID AND parent_connection_id IS NULL",
+        []);
+
+    public async Task<LoginReport> CheckLoginAsync(DbConnection connection, int timeoutSeconds, CancellationToken cancellationToken)
+    {
+        await using DbCommand command = CreateCommand(connection, CheckLoginQuery, timeoutSeconds);
+        await using DbDataReader reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            throw new InvalidOperationException("the login check read no row");
+        }
+
+        var login = new List<string>();
+        var database = new List<string>();
+        if (Holds(reader, "sysadmin"))
+        {
+            // sysadmin and CONTROL SERVER can do anything: the rest says nothing more.
+            login.Add("sysadmin");
+        }
+        else if (Holds(reader, "control_server"))
+        {
+            login.Add("CONTROL SERVER");
+        }
+        else if (Holds(reader, "db_owner"))
+        {
+            database.Add("db_owner");
+        }
+        else
+        {
+            foreach (string role in new[] { "db_datawriter", "db_ddladmin", "db_securityadmin" })
+            {
+                if (Holds(reader, role))
+                {
+                    database.Add(role);
+                }
+            }
+
+            string[] granted = new[] { "CONTROL", "ALTER", "INSERT", "UPDATE", "DELETE" }
+                .Where(p => Holds(reader, "db_" + p.ToLowerInvariant()))
+                .ToArray();
+            if (granted.Length > 0)
+            {
+                database.Add(string.Join(", ", granted) + " on the database");
+            }
+
+            if (Text(reader, "writes_schema") is string schema)
+            {
+                database.Add("CONTROL, ALTER, INSERT, UPDATE or DELETE on schemas, such as " + schema);
+            }
+
+            if (Text(reader, "writes_object") is string table)
+            {
+                database.Add("CONTROL, ALTER, INSERT, UPDATE or DELETE on tables or views, such as " + table);
+            }
+        }
+
+        string server = "SQL Server " + Text(reader, "version");
+        string name = Text(reader, "login") ?? "";
+        string current = Text(reader, "database") ?? "";
+        await reader.DisposeAsync().ConfigureAwait(false);
+        return new LoginReport(server, name, current, await SessionEncryptedAsync(connection, timeoutSeconds, cancellationToken).ConfigureAwait(false), login, database);
+
+        static bool Holds(DbDataReader reader, string column)
+        {
+            int i = reader.GetOrdinal(column);
+            return !reader.IsDBNull(i) && Convert.ToInt32(reader.GetValue(i), System.Globalization.CultureInfo.InvariantCulture) == 1;
+        }
+
+        static string? Text(DbDataReader reader, string column)
+        {
+            int i = reader.GetOrdinal(column);
+            return reader.IsDBNull(i) ? null : reader.GetString(i);
+        }
+    }
+
+    /// <summary>True or false, or null when the login may not read it.</summary>
+    private async Task<bool?> SessionEncryptedAsync(DbConnection connection, int timeoutSeconds, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await using DbCommand command = CreateCommand(connection, SessionEncryptedQuery, timeoutSeconds);
+            object? value = await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+            return value is string text ? string.Equals(text, "TRUE", StringComparison.OrdinalIgnoreCase) : null;
+        }
+        catch (SqlException) when (!cancellationToken.IsCancellationRequested)
+        {
+            // The login may not read the view. The error differs by version (300 denied, 371 on SQL Server 2025, 297),
+            // and this one fixed read changes nothing, so any error from it means only that the session can't tell.
+            return null;
+        }
+    }
+
     public async Task<string> DescribeObjectAsync(DbConnection connection, ObjectName name, ExecuteOptions options, ResultFormatter formatter, CancellationToken cancellationToken)
     {
         List<object?[]> matches = await CatalogReader.ReadRowsAsync(this, connection, ResolveObject(name), options, cancellationToken).ConfigureAwait(false);

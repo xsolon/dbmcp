@@ -46,6 +46,9 @@ public sealed class PostgresFixture : IAsyncLifetime
 
     internal ToolRunner Runner { get; private set; } = null!;
 
+    /// <summary>The reader login's connection string, for tests that build connections of their own.</summary>
+    public string ReaderConnectionString { get; private set; } = "";
+
     public async Task InitializeAsync()
     {
         if (string.IsNullOrWhiteSpace(ConnectionString))
@@ -81,6 +84,7 @@ public sealed class PostgresFixture : IAsyncLifetime
             ApplicationName = ApplicationName,
         }.ConnectionString;
 
+        ReaderConnectionString = reader;
         string json = JsonSerializer.Serialize(new Dictionary<string, object>
         {
             ["Connections"] = new Dictionary<string, object>

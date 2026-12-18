@@ -32,7 +32,8 @@ built server and need no database. The SQL Server tests work in databases of the
   `src/Xsolon.DbMcp/.mcp/server.json` with it, and add a `CHANGELOG.md` entry with every change under `src/`.**
   `ServerJsonTests` fails when `server.json` and `<Version>` differ. CONTRIBUTING.md, under Releasing, has the release
   steps.
-- **stdout is the protocol.** Every log line goes to stderr. Never write to `Console.Out`.
+- **stdout is the protocol** under `serve`. Every log line goes to stderr. Never write to `Console.Out`, except
+  for `dbmcp check`'s report, a command for a terminal that serves no protocol.
 - **Register tools per class**, with `WithTools((IEnumerable<Type>)…)`, never by assembly scan. A bare `Type[]` binds
   the SDK's generic overload and registers nothing. `ToolRegistrationTests` pins the 7 names and their annotations, so
   a new or renamed tool changes that test and the README.
@@ -75,10 +76,10 @@ built server and need no database. The SQL Server tests work in databases of the
 
 ## Layout
 
-- `src/Xsolon.DbMcp/`: `Program.cs` (`serve --settings`), `Configuration/` (the settings file), `Connections/`
-  (registry, gate, engines), `Sql/` (stripping and the read check), `Output/` (Markdown tables and the limits),
-  `Tools/` (the 7 tools, `ToolRunner`, the server instructions), `.mcp/server.json` (how an MCP client runs the
-  package, for nuget.org).
+- `src/Xsolon.DbMcp/`: `Program.cs` (`serve --settings`, `check --settings`), `Configuration/` (the settings file),
+  `Connections/` (registry, gate, engines, the login check), `Sql/` (stripping and the read check), `Output/`
+  (Markdown tables and the limits), `Tools/` (the 7 tools, `ToolRunner`, the server instructions), `.mcp/server.json`
+  (how an MCP client runs the package, for nuget.org).
 - `.github/workflows/`: `ci.yml`, and `release.yml`, which a `v<version>` tag starts.
 - `tests/Xsolon.DbMcp.Tests/`: unit tests, with a fake engine (`TestDoubles.cs`).
 - `tests/Xsolon.DbMcp.IntegrationTests/`: Postgres and SQL Server tests, and stdio smoke tests.

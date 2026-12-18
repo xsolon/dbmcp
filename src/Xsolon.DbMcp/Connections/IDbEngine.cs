@@ -90,6 +90,10 @@ internal interface IDbEngine
     Task<string> ExplainAsync(DbConnection connection, string statement, bool analyze, bool readOnly, ExecuteOptions options, ResultFormatter formatter, CancellationToken cancellationToken);
 
     Task<string> DescribeObjectAsync(DbConnection connection, ObjectName name, ExecuteOptions options, ResultFormatter formatter, CancellationToken cancellationToken);
+
+    /// <summary>What the session's login can do in its database, from fixed catalog queries that change nothing, for
+    /// <c>dbmcp check</c>.</summary>
+    Task<LoginReport> CheckLoginAsync(DbConnection connection, int timeoutSeconds, CancellationToken cancellationToken);
 }
 
 /// <summary>A connection string's server, login and database, for display.</summary>

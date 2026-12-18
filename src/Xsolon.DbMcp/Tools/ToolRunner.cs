@@ -276,7 +276,7 @@ internal sealed class ToolRunner
         }
         catch (ConnectFailedException ex)
         {
-            string? hint = LoginHint(engine, ex.InnerException, cx.ConnectionString!);
+            string? hint = ConnectionGate.LoginHint(engine, ex.InnerException, cx.ConnectionString!);
             throw new McpException(hint is null ? ex.Message : $"{ex.Message}\n{hint}");
         }
         catch (Exception ex) when (engine.IsCommandTimeout(ex))
@@ -293,28 +293,6 @@ internal sealed class ToolRunner
         {
             _logger.LogError(ex, "dbmcp: unexpected failure on connection {Connection}", cx.Name);
             throw new McpException($"dbmcp failed unexpectedly ({ex.GetType().Name}): {ex.Message}");
-        }
-    }
-
-    /// <summary>
-    /// For a login refused for its password: what the configured string's password may have lost to an unquoted ';'.
-    /// The string the call opened with was rebuilt by the provider, so only the configured one shows whether the
-    /// password was quoted. Null when there is nothing to add, or should explaining fail.
-    /// </summary>
-    private static string? LoginHint(IDbEngine engine, Exception? failure, string configured)
-    {
-        if (failure is null)
-        {
-            return null;
-        }
-
-        try
-        {
-            return engine.ExplainLoginFailure(failure, configured);
-        }
-        catch (Exception ex) when (ex is not OutOfMemoryException)
-        {
-            return null;
         }
     }
 

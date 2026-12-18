@@ -3,6 +3,29 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.0] - 2026-12-18
+
+### Added
+
+- `dbmcp check --settings <file>`, a command for a terminal, says what each connection's login can write. It reads
+  the settings file as `serve` does, opens each connection's own database and every database its `Databases` lists,
+  and runs fixed catalog queries that change nothing. For each connection it prints the server version, the login,
+  whether the session uses TLS, and what lets the login write: on Postgres, superuser, `CREATEROLE`, `CREATEDB` or
+  `BYPASSRLS` (its own or a role's it can `SET ROLE` to), `pg_write_all_data`, owning the database, `CREATE` on the
+  database or a schema, and a table it can write; on SQL Server, `sysadmin`, `CONTROL SERVER`, the fixed database roles
+  that write, and `CONTROL`, `ALTER`, `INSERT`, `UPDATE` or `DELETE` on the database, a schema, a table or a view. A
+  read-only connection whose login can write gets a PROBLEM line, and the command exits with 2. It exits with 3 when
+  it couldn't check a connection or a database, and with 0 otherwise. The report goes to stdout; under `serve`,
+  stdout is still the protocol alone.
+- The usage line lists both commands.
+
+### Tests
+
+- Unit tests run the command over the fake engine: which databases it opens and in what order, the report, and each
+  exit code. Integration tests check the tests' own logins on both engines (an owner with `CREATEROLE`, `sysadmin`, and
+  a reader), a login with one table grant, a Postgres role it can `SET ROLE` to, and `db_datawriter`. A stdio smoke test
+  runs the command and checks its stdout, stderr and exit code.
+
 ## [1.4.7] - 2026-12-16
 
 ### Fixed

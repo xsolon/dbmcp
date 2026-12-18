@@ -25,6 +25,8 @@ internal sealed class FakeTransientException : Exception
 internal sealed class FakeDbException : System.Data.Common.DbException
 {
     public FakeDbException() : base("A severe error occurred on the current command. Operation cancelled by user.") { }
+
+    public FakeDbException(string message) : base(message) { }
 }
 
 /// <summary>
@@ -166,6 +168,12 @@ internal sealed class FakeEngine : IDbEngine
 
     public Task<string> DescribeObjectAsync(DbConnection connection, ObjectName name, ExecuteOptions options, ResultFormatter formatter, CancellationToken cancellationToken) =>
         Task.FromResult("described: " + name);
+
+    /// <summary>What dbmcp check finds, given the database the session is in. Default: a login that can't write.</summary>
+    public Func<string?, LoginReport> Login { get; set; } = database => new LoginReport("Fake 1.0", "fake_user", database ?? "fake_default", false, [], []);
+
+    public Task<LoginReport> CheckLoginAsync(DbConnection connection, int timeoutSeconds, CancellationToken cancellationToken) =>
+        Task.FromResult(Login(Parse(connection.ConnectionString).GetValueOrDefault("database")));
 
     private static Dictionary<string, string> Parse(string connectionString) =>
         connectionString.Split(';', StringSplitOptions.RemoveEmptyEntries)

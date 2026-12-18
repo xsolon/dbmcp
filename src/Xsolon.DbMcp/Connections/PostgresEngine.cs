@@ -50,6 +50,31 @@ internal sealed class PostgresEngine : IDbEngine
         Keywords(),
         RemovedKeywords);
 
+    /// <summary>
+    /// What the login can do, for dbmcp check: one row of fixed catalog reads, in the session's database. A role it can
+    /// SET ROLE to counts with its attributes. Table rights count through the roles it inherits; the table scan stops
+    /// at the first table it can write.
+    /// </summary>
+    internal static readonly SqlQuery CheckLoginQuery = new(
+        "SELECT split_part(current_setting('server_version'), ' ', 1) AS version, current_user::text AS login, " +
+        "current_database()::text AS database, " +
+        "(SELECT s.ssl FROM pg_stat_ssl s WHERE s.pid = pg_backend_pid()) AS tls, " +
+        "r.rolsuper, r.rolcreaterole, r.rolcreatedb, r.rolbypassrls, " +
+        "ARRAY(SELECT g.rolname::text FROM pg_roles g WHERE g.oid <> r.oid " +
+        "      AND (g.rolsuper OR g.rolcreaterole OR g.rolcreatedb OR g.rolbypassrls) " +
+        "      AND pg_has_role(r.oid, g.oid, 'MEMBER') ORDER BY 1) AS can_become, " +
+        "EXISTS (SELECT 1 FROM pg_roles w WHERE w.rolname = 'pg_write_all_data' AND pg_has_role(r.oid, w.oid, 'MEMBER')) AS writes_all_data, " +
+        "pg_has_role(r.oid, d.datdba, 'MEMBER') AS owns_database, " +
+        "has_database_privilege(d.oid, 'CREATE') AS creates_schemas, " +
+        "ARRAY(SELECT n.nspname::text FROM pg_namespace n WHERE " + string.Format(System.Globalization.CultureInfo.InvariantCulture, NotSystemSchema, "n.nspname") + " " +
+        "      AND has_schema_privilege(n.oid, 'CREATE') ORDER BY 1) AS creates_in, " +
+        "(SELECT quote_ident(n.nspname) || '.' || quote_ident(c.relname) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace " +
+        "  WHERE c.relkind IN ('r', 'p', 'v', 'f') AND " + string.Format(System.Globalization.CultureInfo.InvariantCulture, NotSystemSchema, "n.nspname") + " " +
+        "    AND (has_table_privilege(c.oid, 'DELETE, TRUNCATE') OR has_any_column_privilege(c.oid, 'INSERT, UPDATE')) " +
+        "  LIMIT 1) AS writes_table " +
+        "FROM pg_roles r, pg_database d WHERE r.rolname = current_user AND d.datname = current_database()",
+        []);
+
     internal static readonly SqlQuery ListDatabasesQuery = new(
         "SELECT datname FROM pg_database " +
         "WHERE datallowconn AND NOT datistemplate AND has_database_privilege(datname, 'CONNECT') " +
@@ -401,6 +426,75 @@ internal sealed class PostgresEngine : IDbEngine
         }
 
         return output.ToString();
+    }
+
+    public async Task<LoginReport> CheckLoginAsync(DbConnection connection, int timeoutSeconds, CancellationToken cancellationToken)
+    {
+        await using DbCommand command = CreateCommand(connection, CheckLoginQuery, timeoutSeconds);
+        await using DbDataReader reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            throw new InvalidOperationException("the login check read no row for the session's role and database");
+        }
+
+        var login = new List<string>();
+        var database = new List<string>();
+        if (reader.GetBoolean(reader.GetOrdinal("rolsuper")))
+        {
+            // A superuser can do anything: the rest says nothing more.
+            login.Add("superuser");
+        }
+        else
+        {
+            AddIf(login, reader, "rolcreaterole", "CREATEROLE");
+            AddIf(login, reader, "rolcreatedb", "CREATEDB");
+            AddIf(login, reader, "rolbypassrls", "BYPASSRLS");
+            string[] canBecome = reader.GetFieldValue<string[]>(reader.GetOrdinal("can_become"));
+            if (canBecome.Length > 0)
+            {
+                login.Add("can SET ROLE to " + LoginCheck.Names(canBecome) + ", with superuser, CREATEROLE, CREATEDB or BYPASSRLS");
+            }
+
+            AddIf(login, reader, "writes_all_data", "member of pg_write_all_data");
+            bool owns = reader.GetBoolean(reader.GetOrdinal("owns_database"));
+            if (owns)
+            {
+                database.Add("owns the database");
+            }
+            else
+            {
+                AddIf(database, reader, "creates_schemas", "CREATE on the database");
+            }
+
+            string[] createsIn = reader.GetFieldValue<string[]>(reader.GetOrdinal("creates_in"));
+            if (createsIn.Length > 0)
+            {
+                database.Add((createsIn.Length == 1 ? "CREATE on schema " : "CREATE on schemas ") + LoginCheck.Names(createsIn));
+            }
+
+            int table = reader.GetOrdinal("writes_table");
+            if (!reader.IsDBNull(table))
+            {
+                database.Add("INSERT, UPDATE, DELETE or TRUNCATE on tables, such as " + reader.GetString(table));
+            }
+        }
+
+        int tls = reader.GetOrdinal("tls");
+        return new LoginReport(
+            "PostgreSQL " + reader.GetString(reader.GetOrdinal("version")),
+            reader.GetString(reader.GetOrdinal("login")),
+            reader.GetString(reader.GetOrdinal("database")),
+            reader.IsDBNull(tls) ? null : reader.GetBoolean(tls),
+            login,
+            database);
+    }
+
+    private static void AddIf(List<string> reasons, DbDataReader reader, string column, string reason)
+    {
+        if (reader.GetBoolean(reader.GetOrdinal(column)))
+        {
+            reasons.Add(reason);
+        }
     }
 
     public async Task<string> DescribeObjectAsync(DbConnection connection, ObjectName name, ExecuteOptions options, ResultFormatter formatter, CancellationToken cancellationToken)

@@ -22,7 +22,9 @@ planted in text it read.
   text that holds a second one.
 - **The database login is the boundary.** Every connection runs with its login's own rights, production included.
   Give an agent a login with no more rights than you want it to have. On production, use a read-only role or login,
-  and where you can, one that sees only the data it needs.
+  and where you can, one that sees only the data it needs. `dbmcp check --settings <file>` reports what each
+  connection's login can write and exits with 2 when a read-only connection's login can. It reads roles and grants:
+  it says what a login can do, not what it will do, and doesn't see rights a function or module lends.
 - **`Databases` narrows what one connection reaches, but doesn't make a login safe.** The server opens only the
   databases a connection's `Databases` lists. A query's own text can still reach another database the login may open,
   on SQL Server with a three-part name or `USE`, and on Postgres through an extension such as `dblink`. Where dev and
@@ -42,4 +44,4 @@ These are in scope:
 - a way for a call to open a database that its connection's `Databases` leaves out;
 - a password or connection string that reaches the agent or a log;
 - SQL built from an argument other than `query`;
-- anything that writes to stdout outside the protocol.
+- anything `dbmcp serve` writes to stdout outside the protocol.

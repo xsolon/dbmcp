@@ -88,6 +88,10 @@ file, as [Keep passwords out of files](#keep-passwords-out-of-files) describes.
 `claude mcp list` shows whether `db` connects. In Claude Code, ask *"Which databases can you reach?"* The agent calls
 `list_connections`, which shows each connection's server, login and database, and why a connection is unavailable.
 
+To see what each connection's login can write, run `dbmcp check --settings <file>` in a terminal, with the same
+`DBMCP_Connections__…` variables the server gets. [What each login can do](#what-each-login-can-do) says what it
+reports.
+
 ## Sample settings
 
 [examples/settings.jsonc](https://github.com/xsolon/dbmcp/blob/main/examples/settings.jsonc) is a commented settings
@@ -184,7 +188,10 @@ is unavailable. In Claude Code, `/mcp` shows the server's status. Claude Desktop
 
 ```
 dbmcp serve --settings <file>
+dbmcp check --settings <file>
 ```
+
+`serve` is the MCP server:
 
 - The server writes MCP JSON-RPC to stdout and nothing else. On stderr it writes one line at startup, with the
   version, the connections it serves and each unavailable connection with the reason. Settings warnings and real
@@ -193,6 +200,39 @@ dbmcp serve --settings <file>
   `Connections` or `Limits` twice. A smaller problem, such as a bad connection or a bad limit, leaves the server
   running, and the problem shows on that connection or as a warning.
 - It never connects at startup.
+
+### What each login can do
+
+`check` is for a terminal. It reads the settings file as `serve` does, with the same
+`DBMCP_Connections__<name>__ConnectionString` variables. It opens each connection's own database and every database its
+`Databases` lists, once each, as a call would, and runs fixed catalog queries there that change nothing. On stdout it
+prints, for each connection, the server version, the login, whether the session uses TLS, and what lets the login
+write:
+
+- **Postgres**: superuser; `CREATEROLE`, `CREATEDB` or `BYPASSRLS`, its own or a role's it can `SET ROLE` to;
+  membership of `pg_write_all_data`; owning the database; `CREATE` on the database or on a schema; `INSERT`,
+  `UPDATE`, `DELETE` or `TRUNCATE` on a table, view or foreign table, through the roles it inherits.
+- **SQL Server**: `sysadmin` or `CONTROL SERVER`; `db_owner`, `db_datawriter`, `db_ddladmin` or `db_securityadmin`;
+  `CONTROL`, `ALTER`, `INSERT`, `UPDATE` or `DELETE` on the database, a schema, a table or a view.
+
+```
+app-prod (postgres, read-only): PostgreSQL 17.6 as app_owner, TLS on
+  database app_prod: can write: owns the database; CREATE on schema public; INSERT, UPDATE, DELETE or TRUNCATE on tables, such as public.orders
+  PROBLEM: the connection is read-only, but its login can write. dbmcp's read-only check reads text and isn't a boundary: sign this connection in with a login that can only read.
+app-reports (sqlserver, read-only): SQL Server 16.0.4185.3 as reports_reader, TLS unknown
+  database reports: no write rights found
+
+Read-only connections whose login can write: app-prod.
+```
+
+- It exits with 2 when a read-only connection's login can write, with 3 when it couldn't check a connection or one of
+  its databases, and with 0 otherwise. Like `serve`, it exits with 64 for a wrong command line and with 1 for a
+  settings file it can't read. Ctrl+C stops it with 130.
+- It says what a login can do through the roles and grants it reads, not what anyone will do with it. It doesn't see
+  every way to write: a `SECURITY DEFINER` function on Postgres, or a module signed with a certificate or running
+  `EXECUTE AS` on SQL Server, can write with rights the login doesn't hold itself.
+- On SQL Server, TLS shows as unknown for a login without `VIEW SERVER STATE` (`VIEW SERVER PERFORMANCE STATE` from
+  SQL Server 2022), which reading it takes.
 
 ## The settings file
 
@@ -331,6 +371,7 @@ descriptions first, then any names that still don't fit.
 - **The login decides what can be written.** On a connection that isn't read-only, `execute_query` sends what it's
   given, with the login's own rights. The agent can change whatever the login can change, production included. Give
   each connection a login with the rights you want an agent to have, and a read-only role on production.
+  [`dbmcp check`](#what-each-login-can-do) shows what each login can write.
 - **Read-only connections.** On a connection marked `ReadOnly`, the server runs only a read, in a transaction it
   always rolls back. On Postgres that transaction is also read-only. The server refuses anything else, with the
   reason, before it opens a connection. If a batch ends that transaction on its own, the call fails and says that what
@@ -380,8 +421,9 @@ descriptions first, then any names that still don't fit.
 
 The read-only check reads text and isn't a security boundary. The database login is. Give an agent a login with no
 more rights than you want it to have, keep connection strings out of files, and treat results as data that may carry
-injected instructions. [SECURITY.md](https://github.com/xsolon/dbmcp/blob/main/SECURITY.md) has the details and says
-how to report a vulnerability.
+injected instructions. [`dbmcp check`](#what-each-login-can-do) shows what each login can write, and fails when a
+read-only connection's login can. [SECURITY.md](https://github.com/xsolon/dbmcp/blob/main/SECURITY.md) has the
+details and says how to report a vulnerability.
 
 ## Testing
 

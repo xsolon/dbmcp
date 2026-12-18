@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Reflection;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -14,19 +15,22 @@ using Xsolon.DbMcp.Tools;
 namespace Xsolon.DbMcp;
 
 /// <summary>
-/// <c>Xsolon.DbMcp serve --settings &lt;file&gt;</c>: a stdio MCP server over the connections the settings file
-/// names. It never connects at startup; every tool call opens its own connection and closes it.
+/// <c>dbmcp serve --settings &lt;file&gt;</c>: a stdio MCP server over the connections the settings file names. It
+/// never connects at startup; every tool call opens its own connection and closes it.
+/// <c>dbmcp check --settings &lt;file&gt;</c>: a report, for a terminal, of what each connection's login can do.
 /// </summary>
 internal static class Program
 {
     internal const int ExitUsage = 64;
     internal const int ExitSettings = 1;
+    internal const int ExitCancelled = 130;
 
     private static async Task<int> Main(string[] args)
     {
-        if (args.Length != 3 || args[0] != "serve" || args[1] != "--settings")
+        if (args.Length != 3 || args[0] is not ("serve" or "check") || args[1] != "--settings")
         {
             Console.Error.WriteLine("usage: dbmcp serve --settings <file>");
+            Console.Error.WriteLine("       dbmcp check --settings <file>");
             return ExitUsage;
         }
 
@@ -48,6 +52,11 @@ internal static class Program
         }
 
         var registry = new ConnectionRegistry(settings, [new PostgresEngine(), new SqlServerEngine()]);
+        if (args[0] == "check")
+        {
+            return await CheckAsync(registry).ConfigureAwait(false);
+        }
+
         Console.Error.WriteLine(registry.StartupSummary(version));
 
         // The empty builder adds no configuration source: no appsettings.json from the working folder, no environment
@@ -81,6 +90,34 @@ internal static class Program
 
         await builder.Build().RunAsync().ConfigureAwait(false);
         return 0;
+    }
+
+    /// <summary>
+    /// The report goes to stdout: check is a command for a terminal, not the MCP server, and serves no protocol. Its
+    /// exit code says whether a read-only connection's login can write (2) or something wasn't checked (3).
+    /// </summary>
+    private static async Task<int> CheckAsync(ConnectionRegistry registry)
+    {
+        using var cancel = new CancellationTokenSource();
+        ConsoleCancelEventHandler stop = (_, e) =>
+        {
+            e.Cancel = true;
+            cancel.Cancel();
+        };
+        Console.CancelKeyPress += stop;
+        try
+        {
+            return await LoginCheck.RunAsync(registry, new ConnectionGate(), Console.Out, cancel.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancel.IsCancellationRequested)
+        {
+            Console.Error.WriteLine("dbmcp: check cancelled");
+            return ExitCancelled;
+        }
+        finally
+        {
+            Console.CancelKeyPress -= stop;
+        }
     }
 
     /// <summary>The csproj's Version, without the build's +commit suffix.</summary>
