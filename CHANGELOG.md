@@ -400,4 +400,6 @@ The first public release.
 - The server, with the Postgres engine: 7 tools over named connections, a connection per call, read-only connections
   and output limits.
 
+[1.5.0]: https://github.com/xsolon/dbmcp/compare/v1.4.0...v1.5.0
+[1.4.0]: https://github.com/xsolon/dbmcp/compare/v1.3.5...v1.4.0
 [1.3.5]: https://github.com/xsolon/dbmcp/releases/tag/v1.3.5
