@@ -287,7 +287,7 @@ every setting.
 |---|---|---|---|
 | `CommandTimeoutSeconds` | 90 | 86,400 | A statement's default timeout. |
 | `CommandTimeoutCeilingSeconds` | 600 | 86,400 | The most a call's `timeoutSeconds` may ask for. |
-| `ToolCallTimeoutSeconds` | 110 | 86,400 | The whole call: waiting its turn, connecting and the statement. A call with a longer `timeoutSeconds` gets that much more. A call that runs past it says which of the three it was doing. On Postgres, a server that takes the connection but never answers holds the call until `ConnectTimeoutSeconds`, even past this, because Npgsql waits that long. |
+| `ToolCallTimeoutSeconds` | 110 | 86,400 | The whole call: waiting its turn, connecting and the statement. A call with a longer `timeoutSeconds` gets that much more. A call that runs past it says which of the three it was doing. Each attempt to connect gets no more than what is left of it. On Postgres, a server that takes the connection but never answers can hold the call up to a second and a quarter past it, because Npgsql times a connect in whole seconds and doesn't stop when the call is cancelled. |
 | `ConnectTimeoutSeconds` | 15 | 1,024 | Opening a connection. The maximum is Npgsql's. |
 | `MaxRows` | 200 | 1,000,000 | Rows shown per result set. |
 | `MaxRowsCeiling` | 5000 | 1,000,000 | The most a call's `maxRows` may ask for. |

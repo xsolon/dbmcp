@@ -118,8 +118,25 @@ internal sealed class FakeEngine : IDbEngine
     public string? ExplainConnectFailure(Exception exception, int attempts, TimeSpan waited) =>
         exception is FakeTransientException ? $"The role's connection limit is reached (tried {attempts} times)." : null;
 
+    /// <summary>The connect timeout each attempt opened with, or null when its string had none.</summary>
+    public ConcurrentQueue<int?> ConnectTimeouts { get; } = new();
+
+    public string LimitConnectTimeout(string connectionString, int seconds)
+    {
+        Dictionary<string, string> parts = Parse(connectionString);
+        if (!parts.TryGetValue("timeout", out string? current) || int.Parse(current, System.Globalization.CultureInfo.InvariantCulture) > seconds)
+        {
+            parts["timeout"] = seconds.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
+
+        return string.Join(";", parts.Select(p => $"{p.Key}={p.Value}"));
+    }
+
     public DbConnection CreateConnection(string connectionString)
     {
+        ConnectTimeouts.Enqueue(Parse(connectionString).TryGetValue("timeout", out string? timeout)
+            ? int.Parse(timeout, System.Globalization.CultureInfo.InvariantCulture)
+            : null);
         Interlocked.Increment(ref CreateConnectionCalls);
         if (CreateFailure(connectionString) is Exception failure)
         {

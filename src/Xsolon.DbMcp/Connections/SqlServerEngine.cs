@@ -126,6 +126,19 @@ internal sealed class SqlServerEngine : IDbEngine
     /// <summary>A string that names no database lists them through master, which every login may open.</summary>
     public string? DatabaseForListing(string configured) => Describe(configured).Database ?? "master";
 
+    public string LimitConnectTimeout(string connectionString, int seconds)
+    {
+        // SqlClient stops when the call's token is cancelled, but the attempt keeps to the budget all the same.
+        // Connect Timeout=0 waits forever.
+        var builder = new SqlConnectionStringBuilder(connectionString);
+        if (builder.ConnectTimeout == 0 || builder.ConnectTimeout > seconds)
+        {
+            builder.ConnectTimeout = seconds;
+        }
+
+        return builder.ConnectionString;
+    }
+
     /// <summary>The connection and database: SQL Server has no per-login connection limit to protect, so calls to two
     /// databases may run at once, and calls to one database queue.</summary>
     public string GateKey(string connection, string configured, string? database) =>

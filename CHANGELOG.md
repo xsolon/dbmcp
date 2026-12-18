@@ -3,6 +3,26 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.1] - 2026-12-18
+
+### Fixed
+
+- On Postgres, a call's budget (`ToolCallTimeoutSeconds`) couldn't stop it while it connected to a server that takes
+  the TCP connection but never answers. Npgsql ignores the call's cancellation once the TCP connection is up and waits
+  for the server's first reply until its own connect timeout, so the call ran to `ConnectTimeoutSeconds` (up to 1,024
+  s) past its budget, holding its login's queue. Each attempt to connect, the retries after 1, 2 and 4 s included, now
+  gets a connect timeout no longer than what is left of the budget plus a quarter second, in whole seconds rounded up.
+  The call ends at most about a second and a quarter past its budget, and says the budget ran out. `dbmcp check` keeps
+  to `ToolCallTimeoutSeconds` the same way.
+
+### Tests
+
+- Unit tests for each attempt's connect timeout: what is left of the budget after each retry delay, a shorter timeout
+  in the string, a budget all but spent (never 0, which waits forever), a budget cancelled before an attempt (a
+  cancellation, not a refused string), a call without a budget, a tool call with a longer `timeoutSeconds`, and
+  `dbmcp check`. The integration test against a server that never answers now gives the
+  connect a 20 s timeout and a 2 s budget: on Postgres the call took 20 s before this fix and takes 3 s now.
+
 ## [1.5.0] - 2026-12-18
 
 ### Added

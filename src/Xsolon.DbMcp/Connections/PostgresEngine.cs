@@ -149,6 +149,18 @@ internal sealed class PostgresEngine : IDbEngine
         return builder.ConnectionString;
     }
 
+    public string LimitConnectTimeout(string connectionString, int seconds)
+    {
+        // Timeout=0 waits forever.
+        var builder = new NpgsqlConnectionStringBuilder(connectionString);
+        if (builder.Timeout == 0 || builder.Timeout > seconds)
+        {
+            builder.Timeout = seconds;
+        }
+
+        return builder.ConnectionString;
+    }
+
     /// <summary>A string that names no database still needs one to read pg_database through.</summary>
     public string? DatabaseForListing(string configured) => Describe(configured).Database ?? "postgres";
 

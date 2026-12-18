@@ -245,7 +245,7 @@ internal sealed class ToolRunner
         int budgetSeconds = Limits.CallBudgetSeconds(commandTimeoutSeconds);
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(requestToken);
         budget.CancelAfter(TimeSpan.FromSeconds(budgetSeconds));
-        var state = new CallState();
+        CallState state = CallState.WithBudget(budgetSeconds);
         var call = new Call(this, cx, state);
         string key = engine.GateKey(cx.Name, cx.ConnectionString!, Blank(database) ?? cx.DefaultDatabase);
         try

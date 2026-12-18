@@ -70,6 +70,10 @@ internal interface IDbEngine
     /// <summary>What to add when opening still fails after the retries, or null (Postgres: the role limit).</summary>
     string? ExplainConnectFailure(Exception exception, int attempts, TimeSpan waited);
 
+    /// <summary>A string <see cref="BuildConnectionString"/> built, with its connect timeout lowered to
+    /// <paramref name="seconds"/> when it is longer, or has none.</summary>
+    string LimitConnectTimeout(string connectionString, int seconds);
+
     DbConnection CreateConnection(string connectionString);
 
     /// <summary>The databases the connection's login can reach, read through an open connection.</summary>

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Data.Common;
+using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -118,7 +119,9 @@ internal sealed class ConnectionGate
 
     /// <summary>
     /// Opens a new connection. A transient failure to open (the engine decides which) is retried after 1 s, 2 s
-    /// and 4 s; a statement is never retried, because nothing here sends one.
+    /// and 4 s; a statement is never retried, because nothing here sends one. Each attempt's connect timeout is cut to
+    /// what is left of the call's budget, because Npgsql doesn't stop connecting when the budget's token is cancelled:
+    /// once the TCP connection is up, it waits for the server's first reply until its own timeout.
     /// </summary>
     public async Task<DbConnection> OpenAsync(IDbEngine engine, string connectionString, string target, CallState state, CancellationToken cancellationToken)
     {
@@ -129,9 +132,9 @@ internal sealed class ConnectionGate
             DbConnection connection;
             try
             {
-                connection = engine.CreateConnection(connectionString);
+                connection = engine.CreateConnection(AttemptConnectionString(engine, connectionString, state, cancellationToken));
             }
-            catch (Exception ex) when (ex is not OutOfMemoryException)
+            catch (Exception ex) when (ex is not (OutOfMemoryException or OperationCanceledException))
             {
                 throw Refused(target, ex);
             }
@@ -167,6 +170,26 @@ internal sealed class ConnectionGate
                 throw;
             }
         }
+    }
+
+    /// <summary>The time a call's budget leaves an attempt to connect, past which the budget always runs out first.</summary>
+    internal static readonly TimeSpan BudgetMargin = TimeSpan.FromMilliseconds(250);
+
+    /// <summary>
+    /// The string an attempt opens with: its connect timeout no longer than what is left of the call's budget, plus
+    /// <see cref="BudgetMargin"/>, in whole seconds rounded up, as Npgsql takes it. The margin makes the budget run out
+    /// first, so the call says it timed out, not that the server didn't answer. Unchanged for a call without a budget.
+    /// </summary>
+    internal static string AttemptConnectionString(IDbEngine engine, string connectionString, CallState state, CancellationToken cancellationToken)
+    {
+        if (state.Left?.Invoke() is not TimeSpan left)
+        {
+            return connectionString;
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        double seconds = Math.Ceiling((left + BudgetMargin).TotalSeconds);
+        return engine.LimitConnectTimeout(connectionString, (int)Math.Clamp(seconds, 1, int.MaxValue));
     }
 
     /// <summary>
@@ -205,4 +228,15 @@ internal sealed class ConnectionGate
 internal sealed class CallState
 {
     public CallPhase Phase { get; set; } = CallPhase.Waiting;
+
+    /// <summary>What is left of the call's budget, or null for a call without one.</summary>
+    public Func<TimeSpan>? Left { get; init; }
+
+    /// <summary>A state whose budget of <paramref name="seconds"/> starts now.</summary>
+    public static CallState WithBudget(int seconds)
+    {
+        long start = Stopwatch.GetTimestamp();
+        TimeSpan budget = TimeSpan.FromSeconds(seconds);
+        return new CallState { Left = () => budget - Stopwatch.GetElapsedTime(start) };
+    }
 }

@@ -178,7 +178,8 @@ internal static class LoginCheck
                 throw ConnectionGate.Refused(target, ex);
             }
 
-            await using DbConnection open = await gate.OpenAsync(engine, connectionString, target, new CallState(), budget.Token).ConfigureAwait(false);
+            CallState state = CallState.WithBudget(limits.ToolCallTimeoutSeconds);
+            await using DbConnection open = await gate.OpenAsync(engine, connectionString, target, state, budget.Token).ConfigureAwait(false);
             return (await engine.CheckLoginAsync(open, limits.CommandTimeoutSeconds, budget.Token).ConfigureAwait(false), null);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
