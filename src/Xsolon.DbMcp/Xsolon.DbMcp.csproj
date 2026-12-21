@@ -52,7 +52,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="ModelContextProtocol" Version="2.4.1" />
+    <PackageReference Include="ModelContextProtocol" Version="2.5.0" />
     <PackageReference Include="Microsoft.Extensions.Hosting" Version="11.0.1" />
     <!-- Not below 10.0. From 10.0, `Root Certificate` is the only root trusted, where earlier versions added it to the
          machine's store. -->
